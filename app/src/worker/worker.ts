@@ -20,6 +20,8 @@ function need<T>(value: T | null, message: string): T {
   if (value === null) throw new Error(message);
   return value;
 }
+/** Number of measurements that were asked for. */
+let loads = 0;
 const measurement = () => need(input, "No measurement loaded");
 const image = () => need(result, "No reconstruction available");
 
@@ -44,8 +46,11 @@ const handlers: { [K in keyof Requests]: (args: Requests[K][0]) => Promise<Reque
 
   async load({ file, trajectory }) {
     input = result = null;
-    input = { ...(await readInput(file, trajectory)), file };
-    return { format: input.format, shape: [...input.kdata.data.shape] };
+    const load = ++loads;
+    const read = { ...(await readInput(file, trajectory)), file };
+    // a measurement that was chosen later stays
+    if (load === loads) input = read;
+    return { format: read.format, shape: [...read.kdata.data.shape] };
   },
 
   async run({ params, noise, files }) {

@@ -69,10 +69,15 @@ export function onImages(network: PlaneNetwork, scale: number): (image: Tensor) 
       for (let index = 0; index < planes.shape[0]; index++) {
         const plane = planes.narrow(0, index, 1);
         device?.pushErrorScope("out-of-memory");
-        results.push(await network(plane));
-        plane.dispose();
+        let outOfMemory: GPUError | null | undefined;
+        try {
+          results.push(await network(plane));
+        } finally {
+          plane.dispose();
+          outOfMemory = await device?.popErrorScope();
+        }
         // without memory for its buffers a network gives zeros
-        if (await device?.popErrorScope()) throw new Error("The GPU has too little free memory for the network at this image size: run it on the CPU");
+        if (outOfMemory) throw new Error("The GPU has too little free memory for the network at this image size: run it on the CPU");
         // the GPU frees the buffers of this plane before the next one needs as many
         await mr2.backend.sync();
       }
