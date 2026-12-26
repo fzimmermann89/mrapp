@@ -49,6 +49,9 @@ test('walsh, inati and the factories of CsmData match the Python package', async
   await assertSameMaps(sub(pooled), ref.walsh_pool, 2e-3)
   await assertClose(sub(inati(coilImg, 5)), ref.inati, 1e-3, 1e-3)
   await assertClose(sub(inati(coilImg, 3, { nIterations: 4, extrapolate: true })), ref.inati_extrapolate, 1e-3, 1e-3)
+  // coils of opposite phase, whose sum vanishes
+  const opposite = walsh(tensor([1, -1]).reshape([2, 1, 1, 1]).expand([2, 1, 8, 8]), 3)
+  await assertClose(opposite.index(null, 0, 4, 4).abs().flatten(), [Math.SQRT1_2, Math.SQRT1_2])
   assert.throws(() => inati(coilImg, 4), /odd/)
   assert.throws(() => walsh(echoes, 5, { poolDim: 1 }), /leading dimension/)
 

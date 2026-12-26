@@ -2,6 +2,7 @@ import type { SpatialDimension } from '../../data/SpatialDimension.ts'
 import { Complex, cat, eigh, einsum, sizeOf, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { slidingWindow } from '../../utils/slidingWindow.ts'
+import { powerIterationStart } from './walsh.ts'
 
 /** Options of {@link espirit}. */
 export interface EspiritOptions {
@@ -104,19 +105,13 @@ export function espirit(coilKSpace: Tensor, imgShape: SpatialDimension<number>, 
         const values = einsum('p z, c d z y x -> c d p y x', phasor(fourierPhase.flat(), [nSlices, support[0]]), correlations)
         const aha = values.flatten(-2).indexAdd(-1, index, shape[1] * shape[2]).unflatten(-1, shape.slice(1)).ifft([-2, -1], 'forward')
 
-        // seed with the summed covariance columns plus a small part of the column with maximal diagonal, which
-        // breaks symmetries; use that column alone where the combined seed nearly cancels
-        const seed = einsum('c c p y x -> c p y x', aha).real().argmax(0)
-        const fallback = aha.takeAlongDim(seed.reshape([1, 1, ...seed.shape]), 1).squeeze(1)
-        const norm = (x: Tensor): Tensor => x.abs().square().sum(0, true).sqrt()
-        let v = aha.sum(1).add(fallback.mul(0.01))
-        v = where(norm(v).gt(norm(fallback).mul(1e-3)), v, fallback)
+        let v = powerIterationStart(aha)
 
         // power iterations for the dominant eigenvector in each voxel
         for (let iteration = 0; iteration < nIterations; iteration++) {
-          v = einsum('a b z y x, b z y x -> a z y x', aha, v.div(norm(v).clamp(1e-12)))
+          v = einsum('a b z y x, b z y x -> a z y x', aha, v.div(v.norm(0, true).clamp(1e-12)))
         }
-        const maxEig = norm(v)
+        const maxEig = v.norm(0, true)
         const csm = v.div(maxEig.clamp(1e-12))
 
         // phase relative to the first coil, or to the strongest coil where the first vanishes

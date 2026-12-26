@@ -3,8 +3,23 @@ import { einsum, polar, step, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { uniformFilter } from '../../utils/filters.ts'
 import { normalizeIndex } from '../../utils/reshape.ts'
-import { vectorNorm } from '../../utils/vectorNorm.ts'
 import { extrapolateCsm } from './extrapolate.ts'
+
+/**
+ * Start of the power iteration for the dominant eigenvector of coil covariance matrices.
+ *
+ * This is the sum of the columns plus a small part of the column with the largest diagonal element, which breaks
+ * symmetries. Where the columns cancel, e.g. for coils of opposite phase, it is that column alone.
+ *
+ * @param covariance - Covariance matrices, shape `(..., coils, coils, z, y, x)`.
+ * @returns Vectors of shape `(..., coils, z, y, x)`, not normalized.
+ */
+export function powerIterationStart(covariance: Tensor): Tensor {
+  const strongest = einsum('... coil coil z y x -> ... coil z y x', covariance).real().argmax(-4, true)
+  const column = covariance.takeAlongDim(strongest.unsqueeze(-4), -4).squeeze(-4)
+  const combined = covariance.sum(-4).add(column.mul(0.01))
+  return where(combined.norm(-4, true).gt(column.norm(-4, true).mul(1e-3)), combined, column)
+}
 
 /** Options of {@link walsh}. */
 export interface WalshOptions {
@@ -41,7 +56,7 @@ export function smoothingWidths(smoothingWidth: SpatialDimension<number> | numbe
 export function normalizeCsm(csm: Tensor): Tensor {
   const eps = 1e-12
   const nCoils = csm.shape.at(-4)!
-  const norm = vectorNorm(csm, -4, true)
+  const norm = csm.norm(-4, true)
   const fallback = tensor(Float32Array.from({ length: nCoils }, (_, coil) => Number(coil === 0)), { shape: [nCoils, 1, 1, 1] })
   return where(norm.isFinite().logicalAnd(norm.gt(eps)), csm.div(norm.clamp(eps)), fallback.cast(csm.dtype))
 }
@@ -94,15 +109,15 @@ export function walsh(coilImages: Tensor, smoothingWidth: SpatialDimension<numbe
       uniformFilter(einsum('... coilOut z y x pool, ... coilIn z y x pool -> ... coilOut coilIn z y x', images, images.conj()), width.zyx, [-3, -2, -1]),
     )
 
-    let v = coilCovariance.sum(-4)
+    let v = powerIterationStart(coilCovariance)
     for (let iteration = 0; iteration < nPowerIterations; iteration++) {
-      v = step(v, (v) => einsum('... coilOut coilIn z y x, ... coilIn z y x -> ... coilOut z y x', coilCovariance, v.div(vectorNorm(v, -4, true).add(eps))))
+      v = step(v, (v) => einsum('... coilOut coilIn z y x, ... coilIn z y x -> ... coilOut z y x', coilCovariance, v.div(v.norm(-4, true).add(eps))))
     }
-    let csm = v.div(vectorNorm(v, -4, true).add(eps))
+    let csm = v.div(v.norm(-4, true).add(eps))
 
     if (alignPhase) {
       let dSum = images.select(-1, 0).sum([-3, -2, -1])
-      dSum = dSum.div(vectorNorm(dSum, -1, true).add(eps))
+      dSum = dSum.div(dSum.norm(-1, true).add(eps))
       const phaseMap = einsum('... coils, ... coils z y x -> ... z y x', dSum.conj(), csm).angle()
       csm = csm.mul(polar(1, phaseMap.neg()).unsqueeze(-4))
     }
