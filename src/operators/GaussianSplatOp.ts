@@ -1,5 +1,5 @@
 import type { SpatialDimension } from '../data/SpatialDimension.ts'
-import { arange, broadcastTensors, einsum, stack, type Tensor } from '../tensor/index.ts'
+import { arange, broadcastTensors, stack, type Tensor } from '../tensor/index.ts'
 import type { KTrajectoryLike } from './CartesianSamplingOp.ts'
 import { Operator } from './Operator.ts'
 
@@ -9,12 +9,20 @@ import { Operator } from './Operator.ts'
  */
 type Parameters = [coefficients: Tensor, centers: Tensor, sigma: Tensor]
 
-/** Contract the blob dimension of `(... coils blobs)` coefficients with one `(... size blobs)` factor per axis. */
+/** Products of all rows of `(... n blobs)` and `(... m blobs)` for each blob, with shape `(... n*m blobs)`. */
+const rowProducts = (a: Tensor, b: Tensor): Tensor => a.unsqueeze(-2).mul(b.unsqueeze(-3)).flatten(-3, -2)
+
+/**
+ * Contract the blob dimension of `(... coils blobs)` coefficients with one `(... size blobs)` factor per axis.
+ *
+ * The coefficients are multiplied with the first factor and the other factors with each other, so that the sum over the
+ * blobs is a matrix product. The result has the shape `(... coils z y x)`, with a singleton z dimension for two factors.
+ */
 function synthesize(coefficients: Tensor, factors: Tensor[]): Tensor {
-  if (factors.length === 3) {
-    return einsum('... coils blobs, ... z blobs, ... y blobs, ... x blobs -> ... coils z y x', coefficients, ...factors)
-  }
-  return einsum('... coils blobs, ... y blobs, ... x blobs -> ... coils y x', coefficients, ...factors).unsqueeze(-3)
+  const [first, ...others] = factors
+  const image = rowProducts(coefficients, first).matmul(others.reduce(rowProducts).transpose())
+  const sizes = factors.map((factor) => factor.shape.at(-2)!)
+  return image.reshape([...image.shape.slice(0, -2), coefficients.shape.at(-2)!, ...(sizes.length === 2 ? [1] : []), ...sizes])
 }
 
 /**

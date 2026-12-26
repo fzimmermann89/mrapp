@@ -219,10 +219,15 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
           .square()
           .sum()
       const callback: OptimizerCallback = ({ solution, iterationNumber }) =>
-        tidy(() => {
-          const image = render.forward(...parameters(solution[0], solution[1], solution[2]))
-          return this.callback!({ solution: [image.mul(scale.unsqueeze(-4))], iterationNumber })
-        })
+        tidy(() =>
+          this.callback!({
+            // rendered only if the callback reads it
+            get solution() {
+              return [render.forward(...parameters(solution[0], solution[1], solution[2])).mul(scale.unsqueeze(-4))]
+            },
+            iterationNumber,
+          }),
+        )
       const start = own(() => [zeros([...initial.shape.slice(0, -3), this.nGaussians], 'complex64'), centers.div(spacing), widths.sub(0.5).log()])
       const variables = own(
         await adam(objective, start, {

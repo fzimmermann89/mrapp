@@ -217,6 +217,14 @@ const indexAdd: Handler = (key, meta, blocks) => {
 /** Elements of a row and rows of the block of the second matrix that a thread of `matmul` keeps in its cache. */
 const MATMUL_BLOCK = [256, 128]
 
+/** Queue a copy of `x` in the dtype of the kernel, without the dimensions along which it is constant. */
+function converted(x: Operand, shape: number[]): Operand {
+  const own = shape.map((size, d) => (x.steps[d] === 0 ? 1 : size))
+  const copy = dense(memory.acquire(product(own) * bytesOf(x.type)), own, x.type)
+  strided('strided', mapOf(`cast:${x.type}`, [x.stored]), own, [{ ...x, type: x.stored }, copy])
+  return { ...copy, steps: copy.steps.map((step, d) => (x.steps[d] === 0 ? 0 : step)) }
+}
+
 /**
  * Queue the reduction of two `inputs` over the last of `kept + reduced` dimensions as the matrix product
  * `out[..., i, k] = sum_j x[..., i, j] y[..., k, j]`, if it is one: one input does not change along `k` and the other
@@ -226,15 +234,17 @@ function matmul(dtype: DType, shape: number[], inputs: Operand[], out: Operand, 
   const [i, k] = [kept - 2, kept - 1]
   const x = inputs.findIndex((a, at) => a.steps[k] === 0 && inputs[1 - at]?.steps[i] === 0)
   const float = dtype === 'float32' || dtype === 'complex64'
-  if (inputs.length !== 2 || reduced !== 1 || kept < 2 || x < 0 || !float || inputs.some((a) => a.stored !== dtype)) return false
+  if (inputs.length !== 2 || reduced !== 1 || kept < 2 || x < 0 || !float) return false
+  const operands = [inputs[x], inputs[1 - x]].map((a) => (a.stored === dtype ? a : converted(a, shape)))
   const bytes = bytesOf(dtype)
   const row = Math.min(MATMUL_BLOCK[0] * 4, Math.ceil((shape[k] * bytes) / 16) * 16)
   const rows = Math.min(MATMUL_BLOCK[1], Math.ceil(shape[kept] / 4) * 4)
   const count = product(shape.slice(0, k))
   const pieces = parts(Math.min(count, Math.ceil(product(shape) / GRAIN)))
   const work = memory.acquire(runners() * (rows + 1) * row)
-  strided('matmul', 0, shape, [inputs[x], inputs[1 - x], out], [work.pointer, (rows + 1) * row, row, rows, Number(dtype === 'complex64')], [work], count, pieces)
+  strided('matmul', 0, shape, [...operands, out], [work.pointer, (rows + 1) * row, row, rows, Number(dtype === 'complex64')], [work], count, pieces)
   memory.release(work)
+  operands.filter((a) => !inputs.includes(a)).forEach((a) => memory.release(a.block!))
   return true
 }
 
