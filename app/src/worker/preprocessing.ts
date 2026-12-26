@@ -124,16 +124,18 @@ export async function imageScale(image: Tensor): Promise<number> {
 
 /**
  * Standard deviation of the noise in the real and in the imaginary part of images `(..., y, x)`: from the median of
- * the diagonal differences of neighbouring pixels, which hold little of the image. Pixels that maps set to zero do
- * not count.
+ * the diagonal differences of neighbouring pixels, which hold little of the image. Only pixels that are brighter than
+ * the mean count: coil maps amplify the noise of the background, or set it to zero.
  */
 export async function noiseLevel(image: Tensor): Promise<number> {
   const differences = await mr2.tidyAsync((own) =>
     own(() => {
       const along = (x: Tensor, dim: number) => x.narrow(dim, 1, x.shape.at(dim)! - 1).sub(x.narrow(dim, 0, x.shape.at(dim)! - 1));
       const diagonal = along(along(image, -1), -2).div(2);
-      const parts = diagonal.dtype === "complex64" ? diagonal.viewAsReal() : diagonal;
-      return parts.abs().flatten().index([null, null, 1 + Math.floor(parts.size / 1e6)]);
+      const parts = (diagonal.dtype === "complex64" ? diagonal.viewAsReal() : diagonal.unsqueeze(-1)).abs();
+      const magnitude = image.abs();
+      const bright = magnitude.narrow(-2, 1, image.shape.at(-2)! - 1).narrow(-1, 1, image.shape.at(-1)! - 1).gt(magnitude.mean());
+      return mr2.where(bright.unsqueeze(-1), parts, 0).flatten().index([null, null, 1 + Math.floor(parts.size / 1e6)]);
     }).data(),
   );
   const values = differences.filter((value) => value > 0).sort();

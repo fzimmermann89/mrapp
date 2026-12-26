@@ -64,6 +64,19 @@ export const cgSolve = fields([
 /** Reports the iterations of an optimizer. */
 export const iterations = (context: Context, stage: string, total: number) => (status: { iterationNumber: number }) => context.progress(stage, status.iterationNumber + 1, total);
 
+/**
+ * The maps with the phase of their principal coil combination removed instead of that of the first coil, which jumps
+ * where the first coil has no signal: a denoiser of the complex image draws a dark line there.
+ */
+function alignPhase({ data, header }: mr2.data.CsmData): mr2.data.CsmData {
+  return mr2.tidy(() => {
+    const coils = data.moveaxis(-4, -1).flatten(-4, -2);
+    const principal = mr2.eigh(coils.adjoint().matmul(coils))[1].narrow(-1, data.shape.at(-4)! - 1, 1);
+    const reference = coils.matmul(principal).reshape([...data.shape.slice(0, -4), 1, ...data.shape.slice(-3)]);
+    return new CsmData(data.mul(reference.conj().sgn()), header);
+  });
+}
+
 /** Distance from the center of k-space to the nearest Cartesian line that is missing in any image, infinite if there is none or for other trajectories. */
 async function missingLineDistance({ header, traj }: KData): Promise<number> {
   if (!(await traj.typeAlongKzyx()).every((type) => type & mr2.data.TrajType.ONGRID)) return Infinity;
@@ -89,7 +102,7 @@ export async function coilSensitivities(method: string, kdata: KData, { calibrat
       if (lines.shape.slice(0, -4).join() === kdata.shape.slice(0, -4).join()) lines = lines.index(...csmReference);
       else if (lines.shape.length >= -dim && lines.shape.at(dim) !== 1) throw new Error("Coil calibration must share one reference across frames");
     }
-    if (method === "espirit") return CsmData.fromKDataEspirit(lines);
+    if (method === "espirit") return alignPhase(await CsmData.fromKDataEspirit(lines));
     const distance = await missingLineDistance(lines);
     // the images below are not folded without missing lines, and without a fully sampled center there is nothing better
     if (distance > 2 && (calibration || distance < Infinity)) {

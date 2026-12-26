@@ -45,6 +45,11 @@ export interface GaussianSplatReconstructionOptions extends DirectReconstruction
    * replacement from the smoothed adjoint magnitude and its gradient. Default 512.
    */
   nGaussians?: number
+  /**
+   * Initial standard deviation of each blob relative to its mean distance to the three nearest centers. Blobs that
+   * overlap less converge in fewer steps. Default 1.
+   */
+  initialWidth?: number
   /** Seed for a reproducible sampling of the centers. By default random. */
   seed?: number
   /** Number of Adam steps per reconstruction. Default 500. */
@@ -86,6 +91,8 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
   analytic: boolean
   /** Number of blobs per image or volume. */
   nGaussians: number
+  /** Initial standard deviation of the blobs relative to their spacing. */
+  initialWidth: number
   /** Seed for the sampling of the centers; random if `undefined`. */
   seed?: number
   /** Number of Adam steps per reconstruction. */
@@ -102,7 +109,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
    */
   protected constructor(options: GaussianSplatReconstructionOptions) {
     super(options)
-    const { csm, fourierOp, analytic = false, nGaussians = 512, seed, maxIterations = 500, learningRate = 0.03, callback } = options
+    const { csm, fourierOp, analytic = false, nGaussians = 512, initialWidth = 1, seed, maxIterations = 500, learningRate = 0.03, callback } = options
     const maps = csm instanceof CsmData || csm instanceof SensitivityOp
     if (analytic && (fourierOp !== undefined || maps)) {
       throw new Error('Analytic Gaussian encoding cannot use a custom Fourier operator or fixed sensitivity maps.')
@@ -112,6 +119,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
     else this.csmEstimator = csm ?? csmWalsh
     this.analytic = analytic
     this.nGaussians = nGaussians
+    this.initialWidth = initialWidth
     this.seed = seed
     this.maxIterations = maxIterations
     this.learningRate = learningRate
@@ -175,7 +183,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
         }
         const found = nearest.slice(0, n - 1)
         const spacing = found.reduce((sum, distance) => sum + Math.sqrt(distance), 0) / found.length
-        shape.forEach((size, d) => (widths[(b * ndim + d) * n + k] = n > 1 ? spacing : Math.max(size / 4, 1)))
+        shape.forEach((size, d) => (widths[(b * ndim + d) * n + k] = n > 1 ? this.initialWidth * spacing : Math.max(size / 4, 1)))
       })
     }
     return [tensor(centers, { shape: [...batch, ndim, n] }), tensor(widths, { shape: [...batch, ndim, n] })]
@@ -232,7 +240,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
             iterationNumber,
           }),
         )
-      const start = own(() => [zeros([...initial.shape.slice(0, -3), this.nGaussians], 'complex64'), centers.div(spacing), widths.sub(0.5).log()])
+      const start = own(() => [zeros([...initial.shape.slice(0, -3), this.nGaussians], 'complex64'), centers.div(spacing), widths.sub(0.5).clamp(0.01).log()])
       const variables = own(
         await adam(objective, start, {
           maxIterations: this.maxIterations,
