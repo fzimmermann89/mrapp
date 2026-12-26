@@ -27,12 +27,15 @@ export const gaussianSplat = algorithm({
     },
   ],
   async run(kdata, params, context) {
-    const csm = await coilSensitivities(params.csm_algorithm, kdata, context);
-    const recon = await mr2.algorithms.reconstruction.GaussianSplatReconstruction.create({
+    const { DirectReconstruction, GaussianSplatReconstruction } = mr2.algorithms.reconstruction;
+    const dcf = await densityWeights(kdata, params);
+    const method = await coilSensitivities(params.csm_algorithm, kdata, context);
+    const maps = typeof method === "function" ? await method(await (await DirectReconstruction.create({ kdata, dcf, csm: null })).forward(kdata)) : method;
+    const recon = await GaussianSplatReconstruction.create({
       kdata,
-      dcf: await densityWeights(kdata, params),
-      // the analytic encoding fits each coil: the maps then only combine the fitted images
-      csm: params.analytic && csm instanceof mr2.data.CsmData ? () => Promise.resolve(csm) : csm,
+      dcf,
+      // with maps a single image is fitted. The analytic encoding fits each coil and combines the images with the maps
+      csm: params.analytic && maps ? () => Promise.resolve(maps) : maps,
       analytic: params.analytic,
       nGaussians: Math.min(params.gaussians, kdata.header.reconMatrix.zyx.reduce((a, b) => a * b)),
       maxIterations: params.iterations,
