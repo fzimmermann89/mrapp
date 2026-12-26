@@ -1,0 +1,149 @@
+/** The linear memory that holds the tensors of the CPU backend, and its allocator. */
+
+/** A piece of the memory. Tensors and their views share one through `Storage`. */
+export class Block {
+  readonly pointer: number
+  readonly size: number
+  /** Number of the last queued job that reads or writes the block. */
+  job = 0
+  /** The memory that the block is a piece of. */
+  readonly session = sessions
+  constructor(pointer: number, size: number) {
+    this.pointer = pointer
+    this.size = size
+  }
+}
+
+const PAGE = 1 << 16
+/** Number of memories created so far. Tensors of an earlier one may still be released. */
+let sessions = 0
+const ALIGNMENT = 64
+let memory: WebAssembly.Memory | undefined
+/** End of the memory handed out so far. */
+let top = 0
+/** Released blocks by size, and all of them with the longest unused first. */
+const bins = new Map<number, Block[]>()
+const idle = new Set<Block>()
+let pooledBytes = 0
+const POOL_LIMIT = 1 << 30
+let poolLimit = POOL_LIMIT
+/** Free memory that left the bins, as `[pointer, size]` sorted by pointer with neighbours merged. */
+const gaps: [number, number][] = []
+/** Number of the last job that uses memory of `gaps`. */
+let gapsJob = 0
+let ints: Int32Array = new Int32Array(0)
+let floats: Float32Array = new Float32Array(0)
+export const counters = { allocatedBytes: 0, peakBytes: 0, kernels: 0 }
+
+/**
+ * Create the memory with its first `reserved` bytes left to the caller. A shared memory reserves address space up
+ * to its maximum, so smaller maxima are tried if the 4 GB of 32 bit WebAssembly are refused.
+ */
+export function create(shared: boolean, reserved: number, limit = POOL_LIMIT): WebAssembly.Memory {
+  poolLimit = limit
+  sessions++
+  top = Math.ceil(reserved / ALIGNMENT) * ALIGNMENT
+  const initial = Math.ceil(top / PAGE) + 16
+  for (let maximum = 65536; ; maximum >>= 1) {
+    try {
+      memory = new WebAssembly.Memory({ initial, maximum, shared })
+      return memory
+    } catch (error) {
+      if (maximum <= 4096) throw error
+    }
+  }
+}
+
+export function destroy(): void {
+  memory = undefined
+  bins.clear()
+  idle.clear()
+  gaps.length = top = pooledBytes = gapsJob = counters.allocatedBytes = 0
+}
+
+export const pooled = (): number => pooledBytes
+
+/** The memory as 32 bit integers. The view is renewed when the memory has grown. */
+export function asInts(): Int32Array {
+  if (ints.buffer !== memory!.buffer) ints = new Int32Array(memory!.buffer)
+  return ints
+}
+
+export function asFloats(): Float32Array {
+  if (floats.buffer !== memory!.buffer) floats = new Float32Array(memory!.buffer)
+  return floats
+}
+
+/** Add `[pointer, pointer + size)` to the gaps. */
+function free(pointer: number, size: number): void {
+  let k = gaps.findIndex(([start]) => start > pointer)
+  if (k < 0) k = gaps.length
+  gaps.splice(k, 0, [pointer, size])
+  if (k + 1 < gaps.length && pointer + size === gaps[k + 1][0]) gaps.splice(k, 2, [pointer, size + gaps[k + 1][1]])
+  if (k > 0 && gaps[k - 1][0] + gaps[k - 1][1] === gaps[k][0]) gaps.splice(k - 1, 2, [gaps[k - 1][0], gaps[k - 1][1] + gaps[k][1]])
+}
+
+/**
+ * A block of at least `bytes`. With `done`, the number of finished jobs, the block is not in use by a queued job,
+ * so that it can be written at once.
+ */
+export function acquire(bytes: number, done?: number): Block {
+  const size = Math.max(ALIGNMENT, Math.ceil(bytes / ALIGNMENT) * ALIGNMENT)
+  const free = bins.get(size)
+  // the block released last is the warmest, the one released first the most likely to be out of use
+  let block = free?.pop()
+  if (block && done !== undefined && ((done - block.job) | 0) < 0) {
+    free!.push(block)
+    block = ((done - free![0].job) | 0) >= 0 ? free!.shift() : undefined
+  }
+  if (block) {
+    idle.delete(block)
+    pooledBytes -= size
+    return block
+  }
+  counters.allocatedBytes += size
+  counters.peakBytes = Math.max(counters.peakBytes, counters.allocatedBytes)
+  const settled = done === undefined || ((done - gapsJob) | 0) >= 0
+  const gap = settled ? gaps.find(([, length]) => length >= size) : undefined
+  if (gap) {
+    const pointer = gap[0]
+    gap[0] += size
+    gap[1] -= size
+    if (!gap[1]) gaps.splice(gaps.indexOf(gap), 1)
+    return new Block(pointer, size)
+  }
+  // a gap at the end of the used memory is too small: the block starts in it
+  const last = gaps.at(-1)
+  if (settled && last && last[0] + last[1] === top) top = gaps.pop()![0]
+  const missing = top + size - memory!.buffer.byteLength
+  if (missing > 0) {
+    try {
+      memory!.grow(Math.ceil(Math.max(missing, Math.min(memory!.buffer.byteLength >> 2, 1 << 28)) / PAGE))
+    } catch {
+      try {
+        memory!.grow(Math.ceil(missing / PAGE))
+      } catch {
+        throw new Error(`Out of memory on the cpu backend: ${counters.allocatedBytes} bytes are in use, a WebAssembly memory holds at most 4 GB`)
+      }
+    }
+  }
+  top += size
+  return new Block(top - size, size)
+}
+
+/** Return a block to the bins. Above the limit of the pool, the blocks that were not used for the longest time become gaps. */
+export function release(block: Block): void {
+  if (!memory || block.session !== sessions) return
+  if (!bins.get(block.size)?.push(block)) bins.set(block.size, [block])
+  idle.add(block)
+  pooledBytes += block.size
+  for (const oldest of idle) {
+    if (pooledBytes <= poolLimit) break
+    bins.get(oldest.size)!.shift()
+    idle.delete(oldest)
+    pooledBytes -= oldest.size
+    counters.allocatedBytes -= oldest.size
+    if (((oldest.job - gapsJob) | 0) > 0) gapsJob = oldest.job
+    free(oldest.pointer, oldest.size)
+  }
+}

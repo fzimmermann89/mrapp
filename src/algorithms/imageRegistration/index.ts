@@ -1,0 +1,5 @@
+export { affineRegistration } from './affineRegistration.ts'
+export type { AffineRegistrationOptions } from './affineRegistration.ts'
+export * from './correlationRegistration.ts'
+export * from './registerImages.ts'
+export * from './splineRegistration.ts'

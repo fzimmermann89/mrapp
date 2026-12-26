@@ -1,0 +1,489 @@
+/** WebGPU device, buffer pool and kernel dispatch, and the switch to the CPU backend of `cpu/`. */
+import * as cpu from './cpu/index.ts'
+import type { Block, CpuOptions } from './cpu/index.ts'
+
+export type { Block }
+
+const WORKGROUP = 256
+const MAX_ROW_GROUPS = 32768
+const USAGE = 0x80 | 0x04 | 0x08 // STORAGE | COPY_SRC | COPY_DST
+
+/** Whether this is Node and not a browser. The windows and workers of Electron are browsers, also with the modules of Node. */
+export const isNode = typeof process !== 'undefined' && process.versions?.node !== undefined && !['renderer', 'worker'].includes((process as { type?: string }).type ?? '')
+
+let device: GPUDevice | undefined
+/** Held so that the WebGPU instance outlives `init`: Dawn frees it with this object. */
+let instance: GPU | undefined
+/** Released buffers by size, and all of them with the longest unused first. */
+const pool = new Map<number, GPUBuffer[]>()
+const idle = new Set<GPUBuffer>()
+/** The buffers of the current device. Tensors of a destroyed device may still be released. */
+let current = new WeakSet<GPUBuffer>()
+let pooledBytes = 0
+let poolLimit = 1 << 30
+let failure: string | undefined
+let encoder: GPUCommandEncoder | undefined
+let pass: GPUComputePassEncoder | undefined
+let queued = 0
+const MAX_QUEUED = 256
+/** Buffers that left the pool. They are destroyed after the passes that may still use them are submitted. */
+const doomed: GPUBuffer[] = []
+let doomedBytes = 0
+const MAX_DOOMED_BYTES = 1 << 28
+/** Parameters of all queued passes. Each pass binds its part of the one buffer `metaBuffer` by an offset. */
+let metaHost = new Int32Array(1 << 16)
+let metaBuffer: GPUBuffer | undefined
+let metaUsed = 0
+const metaOffset = new Uint32Array(1)
+/** Parts of the meta buffer start at multiples of the default `minStorageBufferOffsetAlignment`, which every device accepts. */
+const META_ALIGNMENT = 256
+const pipelines = new Map<string, GPUComputePipeline>()
+const layouts = new Map<string, GPUBindGroupLayout>()
+/** Bind groups of the meta buffer by the size of the part that a kernel sees. */
+const metaGroups = new Map<number, GPUBindGroup>()
+/** Number of bind groups of a pipeline: one for the meta buffer and `GROUPS - 1` for the other buffers. */
+const GROUPS = 4
+/**
+ * Bind groups of a buffer on its own, read-only and writable, and the keys in `shared` of those it is part of.
+ * They are created once and live as long as the buffer, which keeps coming back from the pool.
+ */
+interface Bound {
+  id: number
+  alone: (GPUBindGroup | undefined)[]
+  keys: string[]
+}
+const bound = new Map<GPUBuffer, Bound>()
+const shared = new Map<string, GPUBindGroup>()
+const MAX_SHARED = 1 << 14
+let bufferCount = 0
+/** Pipeline and bind groups that the open pass has set last. */
+let setPipeline: GPUComputePipeline | undefined
+const setGroups: (GPUBindGroup | undefined)[] = []
+const staging = new Map<number, GPUBuffer[]>()
+const MAX_STAGING_BYTES = 1 << 16
+const counters = { allocatedBytes: 0, peakBytes: 0, kernels: 0 }
+
+/** Memory of a tensor: a buffer of the WebGPU device or a block of the memory of the CPU backend. */
+export type Buffer = GPUBuffer | Block
+
+export interface InitOptions extends CpuOptions {
+  /** Existing device to use. Its limits decide the largest tensor. */
+  device?: GPUDevice
+  /** Entry point to WebGPU. Defaults to `navigator.gpu`, or the `webgpu` npm package under Node. */
+  gpu?: GPU
+  /**
+   * Where the kernels run: `'gpu'` on the fastest WebGPU adapter, `'cpu'` as WebAssembly on a pool of threads,
+   * `'software'` on the software adapter of the WebGPU implementation (SwiftShader in Chromium and Electron),
+   * which runs the WebGPU kernels without a GPU but far slower than `'cpu'`.
+   */
+  backend?: 'gpu' | 'cpu' | 'software'
+}
+
+/**
+ * Start the backend. Must be awaited once before any tensor is created.
+ *
+ * Returns the WebGPU device, or undefined for the CPU backend.
+ */
+export async function init(options: InitOptions = {}): Promise<GPUDevice | undefined> {
+  if (options.backend === 'cpu' && device) destroy()
+  if (options.backend === 'cpu' || cpu.active()) return void (await cpu.init(options))
+  if (options.poolLimit !== undefined) poolLimit = options.poolLimit
+  if (options.device) {
+    device = options.device
+    return device
+  }
+  if (device) return device
+  let gpu = options.gpu ?? (globalThis.navigator as Navigator | undefined)?.gpu
+  if (!gpu) {
+    if (!isNode) throw new Error("WebGPU is not available here. `init({ backend: 'cpu' })` runs without it.")
+    const dawn = await import('webgpu')
+    Object.assign(globalThis, dawn.globals)
+    gpu = dawn.create([]) as GPU
+    // where libraries that share the device, as onnxruntime, look for WebGPU
+    Object.defineProperty(globalThis.navigator, 'gpu', { value: gpu, configurable: true })
+    // Dawn crashes when the process ends while the device still has buffers or queued work
+    process.once('exit', destroy)
+  }
+  instance = gpu
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance', forceFallbackAdapter: options.backend === 'software' })
+  if (!adapter) throw new Error(`No WebGPU ${options.backend ?? 'gpu'} adapter available`)
+  const limits = adapter.limits
+  device = await adapter.requestDevice({
+    requiredLimits: {
+      maxBufferSize: limits.maxBufferSize,
+      maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
+      maxStorageBuffersPerShaderStage: Math.min(limits.maxStorageBuffersPerShaderStage, 16),
+      maxComputeInvocationsPerWorkgroup: WORKGROUP,
+      maxComputeWorkgroupSizeX: WORKGROUP,
+    },
+  })
+  device.addEventListener('uncapturederror', (event) => void (failure ??= (event as GPUUncapturedErrorEvent).error.message))
+  return device
+}
+
+/** Release the device and all pooled buffers. */
+export function destroy(): void {
+  if (cpu.active()) return cpu.destroy()
+  flush()
+  for (const buffers of [...pool.values(), ...staging.values()]) buffers.forEach((b) => b.destroy())
+  pool.clear()
+  idle.clear()
+  current = new WeakSet()
+  staging.clear()
+  for (const cache of [pipelines, layouts, metaGroups, bound, shared]) cache.clear()
+  sources.length = 0
+  metaBuffer?.destroy()
+  metaBuffer = undefined
+  pooledBytes = counters.allocatedBytes = 0
+  device?.destroy()
+  device = undefined
+  failure = undefined
+}
+
+export function getDevice(): GPUDevice {
+  if (cpu.active()) throw new Error('not implemented on the cpu backend: use of the WebGPU device')
+  if (!device) throw new Error('mr2 is not initialised: `await init()` first')
+  return device
+}
+
+/** Which backend runs the kernels. */
+export const backend = (): 'gpu' | 'cpu' => (cpu.active() ? 'cpu' : 'gpu')
+
+/** Number of threads of the CPU backend. Zero if the kernels run on the calling thread, and on the GPU. */
+export const threads = (): number => cpu.active()?.threads ?? 0
+
+/** A cache that starts anew with each device or start of the CPU backend, as the tensors in it do not outlive it. */
+export function perDevice<T>(create: () => T): () => T {
+  const caches = new WeakMap<object, T>()
+  return () => {
+    const session = cpu.active() ?? getDevice()
+    let cache = caches.get(session)
+    if (!cache) caches.set(session, (cache = create()))
+    return cache
+  }
+}
+
+/** Resolves when all queued kernels have run. */
+export async function sync(): Promise<void> {
+  if (cpu.active()) return cpu.sync()
+  flush()
+  await getDevice().queue.onSubmittedWorkDone()
+}
+
+const roundUp = (bytes: number, multiple = 16): number => Math.max(multiple, Math.ceil(bytes / multiple) * multiple)
+
+/**
+ * Submit the queued kernels.
+ *
+ * Kernels are collected in one compute pass and submitted together, at the latest when the current JavaScript
+ * task ends or values are read back.
+ */
+export function flush(): void {
+  if (encoder && device) {
+    pass!.end()
+    device.queue.writeBuffer(metaBuffer!, 0, metaHost.buffer, 0, metaUsed)
+    device.queue.submit([encoder.finish()])
+  }
+  encoder = pass = setPipeline = undefined
+  setGroups.length = queued = metaUsed = doomedBytes = 0
+  for (const buffer of doomed) buffer.destroy()
+  doomed.length = 0
+}
+
+function create(size: number): GPUBuffer {
+  counters.allocatedBytes += size
+  counters.peakBytes = Math.max(counters.peakBytes, counters.allocatedBytes)
+  const buffer = getDevice().createBuffer({ size, usage: USAGE })
+  current.add(buffer)
+  return buffer
+}
+
+export function acquire(bytes: number): Buffer {
+  if (cpu.active()) return cpu.acquire(bytes)
+  const size = roundUp(bytes)
+  const free = pool.get(size)
+  const buffer = free?.pop()
+  if (!buffer) return create(size)
+  idle.delete(buffer)
+  pooledBytes -= size
+  return buffer
+}
+
+/**
+ * Bytes of the buffers of all tensors and of the pool, their peak, and the number of kernels run. `reset` starts
+ * the peak and the count anew.
+ */
+export function statistics(reset = false): typeof counters & { pooledBytes: number } {
+  if (cpu.active()) return cpu.statistics(reset)
+  const result = { ...counters, pooledBytes }
+  if (reset) Object.assign(counters, { peakBytes: counters.allocatedBytes, kernels: 0 })
+  return result
+}
+
+/** Drop the bind groups of a buffer that leaves the device. */
+function unbind(buffer: GPUBuffer): void {
+  for (const key of bound.get(buffer)?.keys ?? []) shared.delete(key)
+  bound.delete(buffer)
+}
+
+/**
+ * Let go of a buffer that another library created on the device and tensors used, as a result of onnxruntime:
+ * the queued kernels that read it are submitted before its owner reuses or destroys it.
+ */
+export function handBack(buffer: GPUBuffer): void {
+  flush()
+  unbind(buffer)
+}
+
+/** Return a buffer to the pool. Above the limit of the pool, the buffers that were not used for the longest time go. */
+export function release(buffer: Buffer): void {
+  if (buffer instanceof cpu.Block) return cpu.release(buffer)
+  if (!device || !current.has(buffer)) return
+  if (!pool.get(buffer.size)?.push(buffer)) pool.set(buffer.size, [buffer])
+  idle.add(buffer)
+  pooledBytes += buffer.size
+  for (const oldest of idle) {
+    if (pooledBytes <= poolLimit) break
+    pool.get(oldest.size)!.shift()
+    idle.delete(oldest)
+    pooledBytes -= oldest.size
+    counters.allocatedBytes -= oldest.size
+    unbind(oldest)
+    doomed.push(oldest)
+    doomedBytes += oldest.size
+  }
+  if (doomedBytes > MAX_DOOMED_BYTES) flush()
+}
+
+export type TypedArray = Float32Array | Int32Array | Uint32Array
+
+/** New buffer with `data`. It does not come from the pool, as queued kernels may still read a pooled buffer. */
+export function upload(data: TypedArray): Buffer {
+  if (cpu.active()) return cpu.upload(data)
+  const buffer = create(roundUp(data.byteLength))
+  getDevice().queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
+  return buffer
+}
+
+/**
+ * The bytes of a block of the CPU backend in place, once the queued kernels have run. The view is only valid
+ * until memory is acquired, which may move a memory that is not shared.
+ */
+export const view = cpu.view
+
+export async function download(buffer: Buffer, byteOffset: number, bytes: number): Promise<ArrayBuffer> {
+  if (buffer instanceof cpu.Block) return cpu.download(buffer, byteOffset, bytes)
+  flush()
+  const dev = getDevice()
+  // small staging buffers are kept, as creating one takes longer than the read itself
+  const size = roundUp(bytes, 1024)
+  const target = staging.get(size)?.pop() ?? dev.createBuffer({ size, usage: 0x01 | 0x08 }) // MAP_READ | COPY_DST
+  const copy = dev.createCommandEncoder()
+  copy.copyBufferToBuffer(buffer, byteOffset, target, 0, Math.ceil(bytes / 4) * 4)
+  dev.queue.submit([copy.finish()])
+  await target.mapAsync(0x01)
+  const result = target.getMappedRange().slice(0, bytes)
+  // a staging buffer is only kept for the device that is still in use
+  if (size > MAX_STAGING_BYTES || dev !== device) {
+    target.destroy()
+  } else {
+    target.unmap()
+    if (!staging.get(size)?.push(target)) staging.set(size, [target])
+  }
+  if (failure) {
+    const message = failure
+    failure = undefined
+    throw new Error(`WebGPU error: ${message}`)
+  }
+  return result
+}
+
+export interface Binding {
+  buffer: Buffer
+  write?: boolean
+}
+/** A binding of the WebGPU backend. */
+type GPUBinding = Binding & { buffer: GPUBuffer }
+
+const pattern = (bindings: GPUBinding[]): string => bindings.map((b) => (b.write ? 'w' : 'r')).join('')
+
+/** Layout of a bind group with one storage buffer per letter of `access`: `r` read-only, `w` writable, `m` the meta buffer. */
+function layoutOf(access: string): GPUBindGroupLayout {
+  let layout = layouts.get(access)
+  if (!layout) {
+    layout = getDevice().createBindGroupLayout({
+      entries: [...access].map((kind, binding) => ({
+        binding,
+        visibility: 0x4, // COMPUTE
+        buffer: { type: kind === 'w' ? 'storage' : 'read-only-storage', hasDynamicOffset: kind === 'm' },
+      })),
+    })
+    layouts.set(access, layout)
+  }
+  return layout
+}
+
+function boundOf(buffer: GPUBuffer): Bound {
+  let entry = bound.get(buffer)
+  if (!entry) bound.set(buffer, (entry = { id: bufferCount++, alone: [], keys: [] }))
+  return entry
+}
+
+/** The bind group of `bindings`, which is kept for the next kernel that binds the same buffers. */
+function groupOf(bindings: GPUBinding[]): GPUBindGroup {
+  const create = (): GPUBindGroup =>
+    getDevice().createBindGroup({
+      layout: layoutOf(pattern(bindings)),
+      entries: bindings.map((b, binding) => ({ binding, resource: { buffer: b.buffer } })),
+    })
+  if (bindings.length === 1) return (boundOf(bindings[0].buffer).alone[Number(!!bindings[0].write)] ??= create())
+  const key = pattern(bindings) + bindings.map((b) => boundOf(b.buffer).id)
+  let group = shared.get(key)
+  if (!group) {
+    if (shared.size >= MAX_SHARED) {
+      shared.clear()
+      for (const entry of bound.values()) entry.keys.length = 0
+    }
+    shared.set(key, (group = create()))
+    for (const b of bindings) boundOf(b.buffer).keys.push(key)
+  }
+  return group
+}
+
+/** The first buffers of a kernel get a bind group each, which needs no new bind group whatever they are combined with. */
+const split = (bindings: GPUBinding[]): GPUBinding[][] =>
+  [bindings.slice(0, 1), bindings.slice(1, 2), bindings.slice(2)].slice(0, GROUPS - 1).filter((part) => part.length)
+
+/** A compiled kernel: its name with the access to its buffers, its WGSL and the access of each of its bind groups. */
+export interface KernelSource {
+  signature: string
+  code: string
+  groups: string[]
+}
+const sources: KernelSource[] = []
+
+const pipelineDescriptor = (source: KernelSource): GPUComputePipelineDescriptor => ({
+  layout: getDevice().createPipelineLayout({ bindGroupLayouts: ['m', ...source.groups].map(layoutOf) }),
+  compute: { module: getDevice().createShaderModule({ code: source.code, label: source.signature }), entryPoint: 'main' },
+})
+
+function pipelineOf(key: string, wgsl: () => string, bindings: GPUBinding[]): GPUComputePipeline {
+  const signature = `${key}|${pattern(bindings)}`
+  let pipeline = pipelines.get(signature)
+  if (!pipeline) {
+    // kernels number their buffers as bindings of group 0, the pipeline spreads them over the groups of `split`
+    const code = wgsl().replace(/@group\(0\) @binding\((\d+)\)/g, (_, binding) => {
+      const k = Number(binding)
+      return `@group(${Math.min(k, GROUPS - 1)}) @binding(${Math.max(0, k - GROUPS + 1)})`
+    })
+    sources.push({ signature, code, groups: split(bindings).map(pattern) })
+    pipeline = getDevice().createComputePipeline(pipelineDescriptor(sources.at(-1)!))
+    pipelines.set(signature, pipeline)
+  }
+  return pipeline
+}
+
+/** The kernels compiled so far. Stored, they let a later session compile them ahead with `precompile`. */
+export const kernels = (): KernelSource[] => [...sources]
+
+/**
+ * Compile `kernels` of an earlier session, all at once and without blocking.
+ *
+ * A kernel is otherwise compiled when it is first used, one after the other, which takes most of the time of
+ * the first reconstruction in a browser.
+ */
+export async function precompile(kernels: KernelSource[]): Promise<void> {
+  // the kernels of the CPU backend are compiled with its module
+  if (cpu.active()) return
+  const missing = kernels.filter((source) => !pipelines.has(source.signature))
+  const compiled = await Promise.all(missing.map((source) => getDevice().createComputePipelineAsync(pipelineDescriptor(source))))
+  missing.forEach((source, k) => pipelines.set(source.signature, compiled[k]))
+  sources.push(...missing)
+}
+
+/** Reserve the part of the meta buffer for `meta` and return its bind group. Its offset is `metaUsed`. */
+function metaGroupOf(meta: Int32Array, bytes: number): GPUBindGroup {
+  const dev = getDevice()
+  if (metaUsed + bytes > metaHost.byteLength) flush()
+  if (bytes > metaHost.byteLength || !metaBuffer) {
+    metaHost = new Int32Array(Math.max(metaHost.length, bytes / 4))
+    metaBuffer?.destroy()
+    metaBuffer = dev.createBuffer({ size: metaHost.byteLength, usage: USAGE })
+    metaGroups.clear()
+  }
+  metaHost.set(meta, metaUsed / 4)
+  let group = metaGroups.get(bytes)
+  if (!group) {
+    group = dev.createBindGroup({ layout: layoutOf('m'), entries: [{ binding: 0, resource: { buffer: metaBuffer, size: bytes } }] })
+    metaGroups.set(bytes, group)
+  }
+  return group
+}
+
+/** The declared kernels by name: the combinations of parameters that exist, and the WGSL of one. */
+export const families = new Map<string, { variants: readonly (readonly unknown[])[]; wgsl: unknown }>()
+
+/** All combinations of one value of each of `axes`. */
+export function product<const A extends readonly (readonly unknown[])[]>(...axes: A): { -readonly [K in keyof A]: A[K][number] }[] {
+  return axes.reduce<unknown[][]>((all, axis) => all.flatMap((head) => axis.map((value) => [...head, value])), [[]]) as { -readonly [K in keyof A]: A[K][number] }[]
+}
+
+/**
+ * Declare the kernels `name:parameters` by their WGSL, one for each of `variants`. The build of the CPU backend
+ * translates exactly these. Returns a function that gives the key and the WGSL of a kernel, the first two
+ * arguments of `run`.
+ */
+export function defineKernels<P extends readonly unknown[]>(name: string, variants: readonly P[], wgsl: (...parameters: P) => string): (...parameters: P) => [key: string, wgsl: () => string] {
+  families.set(name, { variants, wgsl })
+  return (...parameters) => [[name, ...parameters].join(':'), () => wgsl(...parameters)]
+}
+
+/**
+ * Run a compute kernel once per element.
+ *
+ * The shader finds its linear element index `i` with `kernelHead` and gets `meta` as the read-only `array<i32>` at
+ * binding 0. `bindings` follow from binding 1 on. `work` is the number of inner loop iterations of an element,
+ * by which the CPU backend divides the elements among its threads.
+ */
+export function run(key: string, wgsl: () => string, meta: Int32Array, buffers: Binding[], count: number, work = 1): void {
+  if (count === 0) return
+  if (cpu.active()) return cpu.run(key, meta, buffers.map((b) => b.buffer as Block), count, work)
+  const bindings = buffers as GPUBinding[]
+  const dev = getDevice()
+  const pipeline = pipelineOf(key, wgsl, bindings)
+  const groups = Math.ceil(count / WORKGROUP)
+  const groupsX = Math.min(groups, MAX_ROW_GROUPS)
+  meta[0] = count
+  meta[1] = groupsX * WORKGROUP
+  const metaBytes = roundUp(meta.byteLength, META_ALIGNMENT)
+  const metaGroup = metaGroupOf(meta, metaBytes)
+  if (!pass) {
+    encoder = dev.createCommandEncoder()
+    pass = encoder.beginComputePass()
+    queueMicrotask(flush)
+  }
+  metaOffset[0] = metaUsed
+  metaUsed += metaBytes
+  if (setPipeline !== pipeline) pass.setPipeline((setPipeline = pipeline))
+  pass.setBindGroup(0, metaGroup, metaOffset, 0, 1)
+  split(bindings).forEach((part, k) => {
+    const group = groupOf(part)
+    if (setGroups[k] !== group) pass!.setBindGroup(k + 1, (setGroups[k] = group))
+  })
+  pass.dispatchWorkgroups(groupsX, Math.ceil(groups / groupsX))
+  counters.kernels++
+  if (++queued >= MAX_QUEUED) flush()
+}
+
+/** Number of leading meta entries reserved by `run` (element count and row width). */
+export const META_HEADER = 2
+
+/** WGSL declaring the meta buffer and the entry point up to the element index `i`. */
+export const kernelHead = (declarations: string): string => `
+@group(0) @binding(0) var<storage, read> M: array<i32>;
+${declarations}
+@compute @workgroup_size(${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = i32(gid.x) + i32(gid.y) * M[1];
+  if (i >= M[0]) { return; }
+`

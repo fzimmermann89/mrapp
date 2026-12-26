@@ -1,0 +1,42 @@
+import * as React from "react";
+import * as TooltipPrimitive from "@radix-ui/react-tooltip";
+import { cn } from "@/lib/utils";
+import { PortalContainer } from "./select";
+
+const TooltipProvider = TooltipPrimitive.Provider;
+
+const Tooltip = TooltipPrimitive.Root;
+
+const TooltipTrigger = TooltipPrimitive.Trigger;
+
+const TooltipContent = React.forwardRef<
+  React.ComponentRef<typeof TooltipPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Content>
+>(({ className, sideOffset = 4, ...props }, ref) => (
+  <TooltipPrimitive.Portal container={React.useContext(PortalContainer)}>
+    <TooltipPrimitive.Content
+      ref={ref}
+      sideOffset={sideOffset}
+      className={cn(
+        "z-50 rounded-[var(--radius-md)] border bg-[var(--color-popover)] text-[var(--color-popover-foreground)] px-3 py-2 text-xs shadow-md",
+        className
+      )}
+      {...props}
+    />
+  </TooltipPrimitive.Portal>
+));
+TooltipContent.displayName = TooltipPrimitive.Content.displayName;
+
+export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };
+
+export function Hint({ text, keys, children, ...root }: { text: string; keys?: string; children: React.ReactElement } & TooltipPrimitive.TooltipProps) {
+  return (
+    <Tooltip {...root}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent className="max-w-64 leading-relaxed text-pretty" collisionPadding={8}>
+        {text}
+        {keys && <kbd className="ml-2 rounded border px-1.5 py-0.5 font-mono">{keys}</kbd>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
