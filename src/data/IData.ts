@@ -16,13 +16,18 @@ export interface DicomOptions {
    * position is consistent across different scans even if the patient table has moved.
    */
   referencePatientTablePosition?: SpatialDimension<Tensor>
-  /** Slope of the linear scaling of the data. The data are saved as `(data - intercept) / slope`. Default 1. */
-  rescaleSlope?: number
+  /**
+   * Slope of the linear scaling of the data. The data are saved as `(data - intercept) / slope`. Default 1. With
+   * `'frame'`, each frame has the slope that scales its largest value to 65535 and the files give the values of the
+   * image, e.g. relaxation times, also for frames of different magnitude.
+   */
+  rescaleSlope?: number | 'frame'
   /** Intercept of the linear scaling of the data. Default 0. */
   rescaleIntercept?: number
   /**
    * Scale the data to the range of the stored 16 bit values before the scaling is applied. The largest magnitude of
-   * all files becomes 65535, which keeps the contrast between the files. Default `true`.
+   * all files becomes 65535, which keeps the contrast between the files. Default `true`, and not used with a slope
+   * for each frame.
    */
   normalizeData?: boolean
 }
@@ -93,8 +98,8 @@ export class IData extends Dataclass {
     const shape = this.data.shape
     const mrAcquisitionType = shape.at(-3)! > 1 ? '3D' : '2D'
     const frameDimension = shape.slice(2).map((_, d) => -3 - d).find((d) => shape.at(d)! > 1) ?? -3
-    const dcmIData = this.swapdims(frameDimension, -3)
-    const { data, header } = dcmIData
+    const data = this.data.transpose(frameDimension, -3)
+    const { header } = this.swapdims(frameDimension, -3)
     const [numberOfFrames, ny, nx] = data.shape.slice(-3)
     const frames = [...data.shape.slice(0, -3), numberOfFrames, 1, 1]
     const nFiles = frames.reduce((a, b) => a * b) / numberOfFrames
@@ -165,8 +170,13 @@ export class IData extends Dataclass {
       }
       const optional = (keyword: keyof Dataset, value: number | undefined): Dataset => (value === undefined ? {} : { [keyword]: value })
       // the same for all files to keep the contrast
-      const max = pixels.reduce((a, b) => Math.max(a, b)) || 1
-      const f32 = Math.fround
+      const largest = (values: Float32Array): number => values.reduce((a, b) => Math.max(a, b)) || 1
+      const frameSize = ny * nx
+      const slopes = Array.from({ length: nFiles * numberOfFrames }, (_, frame) =>
+        rescaleSlope === 'frame' ? largest(pixels.subarray(frame * frameSize, (frame + 1) * frameSize)) / 65535 : rescaleSlope,
+      )
+      let factor = 1
+      if (normalizeData && rescaleSlope !== 'frame') factor = 65535 / largest(pixels)
 
       return Array.from({ length: nFiles }, (_, file) => {
         // The directions are swapped compared to the DICOM standard, as in Python.
@@ -178,12 +188,13 @@ export class IData extends Dataclass {
           MRTimingAndRelatedParametersSequence: [
             { ...optional('FlipAngle', fa && radToDeg(fa[frame])), ...optional('InversionTime', ti && sToMs(ti[frame])), ...optional('RepetitionTime', tr && sToMs(tr[frame])) },
           ],
-          PixelValueTransformationSequence: [{ RescaleSlope: rescaleSlope, RescaleIntercept: rescaleIntercept, RescaleType: 'US' }],
+          PixelValueTransformationSequence: [{ RescaleSlope: slopes[frame], RescaleIntercept: rescaleIntercept, RescaleType: 'US' }],
         })
 
-        // (frames, rows, columns) in the precision of Python
-        const magnitude = pixels.subarray(file * numberOfFrames * ny * nx, (file + 1) * numberOfFrames * ny * nx)
-        const pixelData = magnitude.map((v) => f32((normalizeData ? f32(f32(v / max) * (2 ** 16 - 1)) : v) - f32(rescaleIntercept)) / f32(rescaleSlope))
+        // (frames, rows, columns)
+        const first = file * numberOfFrames
+        const magnitude = pixels.subarray(first * frameSize, (first + numberOfFrames) * frameSize)
+        const pixelData = magnitude.map((v, i) => (v * factor - rescaleIntercept) / slopes[first + Math.floor(i / frameSize)])
         if (pixelData.some((v) => v < 0 || v > 65535)) console.warn('Values outside of the uint16 range will be clipped.')
 
         return encodeDicom({

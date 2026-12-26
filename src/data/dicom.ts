@@ -1,7 +1,7 @@
 /** Writing of DICOM files: the elements of an MR image as a Part 10 file in Explicit VR Little Endian. */
 
-/** SOP class UID of the MR Image Storage. */
-const MR_IMAGE_STORAGE = '1.2.840.10008.5.1.4.1.1.4'
+/** SOP class UID of the Enhanced MR Image Storage, the class of MR images with several frames. */
+const ENHANCED_MR_IMAGE_STORAGE = '1.2.840.10008.5.1.4.1.1.4.1'
 /** UID of the transfer syntax Explicit VR Little Endian. */
 const EXPLICIT_VR_LITTLE_ENDIAN = '1.2.840.10008.1.2.1'
 /** UID that identifies this implementation in the file meta information. */
@@ -16,6 +16,8 @@ const DICTIONARY = {
   TransferSyntaxUID: [0x00020010, 'UI'],
   ImplementationClassUID: [0x00020012, 'UI'],
   ImplementationVersionName: [0x00020013, 'SH'],
+  SpecificCharacterSet: [0x00080005, 'CS'],
+  SOPClassUID: [0x00080016, 'UI'],
   SOPInstanceUID: [0x00080018, 'UI'],
   SeriesDate: [0x00080021, 'DA'],
   SeriesTime: [0x00080031, 'TM'],
@@ -89,7 +91,8 @@ function encodeValue(vr: string, value: DicomValue): Uint8Array {
   const values = [value].flat() as (string | number)[]
   if (vr === 'US' || vr === 'UL') return integers(values as number[], vr === 'US' ? 2 : 4)
   const text = values.map((v) => (vr === 'DS' ? decimalString(v as number) : String(v))).join('\\')
-  return Uint8Array.from(text.padEnd(text.length + (text.length % 2), vr === 'UI' ? '\0' : ' '), (char) => char.charCodeAt(0))
+  const bytes = new TextEncoder().encode(text)
+  return concatenate([bytes, Uint8Array.of(vr === 'UI' ? 0 : 0x20).subarray(0, bytes.length % 2)])
 }
 
 /**
@@ -123,21 +126,21 @@ export const generateUid = (): string => `2.25.${BigInt(`0x${crypto.randomUUID()
  * Encode a data set as DICOM file.
  *
  * The file starts with the preamble of 128 zero bytes, `DICM` and the file meta information, which names the
- * `SOPInstanceUID` of the data set. The data set is written in Explicit VR Little Endian.
+ * `SOPInstanceUID` of the data set. The data set is written in Explicit VR Little Endian with text in UTF-8, as
+ * Enhanced MR Image Storage.
  *
  * @param dataset - The data set, which has to hold a `SOPInstanceUID`.
- * @param sopClassUid - SOP class of the file. Default: MR Image Storage.
  * @returns The content of the file.
  */
-export function encodeDicom(dataset: Dataset, sopClassUid = MR_IMAGE_STORAGE): Uint8Array {
+export function encodeDicom(dataset: Dataset): Uint8Array {
   const meta = encodeDataset({
     FileMetaInformationVersion: Uint8Array.of(0, 1),
-    MediaStorageSOPClassUID: sopClassUid,
+    MediaStorageSOPClassUID: ENHANCED_MR_IMAGE_STORAGE,
     MediaStorageSOPInstanceUID: dataset.SOPInstanceUID,
     TransferSyntaxUID: EXPLICIT_VR_LITTLE_ENDIAN,
     ImplementationClassUID: IMPLEMENTATION_CLASS_UID,
     ImplementationVersionName: 'MR2',
   })
   const prefix = Uint8Array.from('\0'.repeat(128) + 'DICM', (char) => char.charCodeAt(0))
-  return concatenate([prefix, encodeDataset({ FileMetaInformationGroupLength: meta.length }), meta, encodeDataset(dataset)])
+  return concatenate([prefix, encodeDataset({ FileMetaInformationGroupLength: meta.length }), meta, encodeDataset({ SpecificCharacterSet: 'ISO_IR 192', SOPClassUID: ENHANCED_MR_IMAGE_STORAGE, ...dataset })])
 }

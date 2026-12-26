@@ -77,7 +77,8 @@ const handlers: { [K in keyof Requests]: (args: Requests[K][0]) => Promise<Reque
   stats: (args) => stats(image().image, image().mapping, args),
   kspace: (args) => kspace(measurement().kdata, args),
   trajectory: (args) => trajectory(measurement().kdata, args),
-  dicom: ({ name }) => image().image.toDicom({ seriesDescription: name }),
+  // maps keep their values, the frames of images their contrast
+  dicom: ({ name }) => image().image.toDicom({ seriesDescription: name, rescaleSlope: image().mapping ? "frame" : 1 }),
 };
 
 /** The buffers of the typed arrays of a reply, which are moved to the page instead of copied. */

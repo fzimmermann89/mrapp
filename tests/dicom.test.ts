@@ -41,11 +41,13 @@ function decode(bytes: Uint8Array, offset = 0, end = bytes.length): Json {
   return elements
 }
 
+/** Class of images with several frames. Python writes the class of single images and no `SOPClassUID`. */
+const ENHANCED_MR = '1.2.840.10008.5.1.4.1.1.4.1'
 /** Elements that differ between two writers: group length, instance and implementation identifiers. */
 const UNIQUE = ['00020000', '00020003', '00020012', '00020013', '00080018', '0020000E']
 
 function assertSameElements(actual: Json, expected: Json, pixelTolerance: number, path = ''): void {
-  assert.deepEqual(Object.keys(actual), Object.keys(expected), `elements of ${path}`)
+  assert.deepEqual(Object.keys(actual).sort(), Object.keys(expected).sort(), `elements of ${path}`)
   for (const [tag, want] of Object.entries(expected)) {
     const got = actual[tag]
     assert.equal(got.vr, want.vr, `VR of ${path}${tag}`)
@@ -109,11 +111,12 @@ test('images are written as the DICOM files of Python', async () => {
       assert.equal(String.fromCharCode(...file.subarray(0, 132)), '\0'.repeat(128) + 'DICM', 'preamble')
       const elements = decode(file, 132)
       const dataset = 144 + (elements['00020000'].Value![0] as number)
-      assert.deepEqual([...file.subarray(dataset, dataset + 4)], [8, 0, 0x18, 0], 'group length')
+      assert.deepEqual([...file.subarray(dataset, dataset + 4)], [8, 0, 5, 0], 'group length')
       assert.match(elements['00080018'].Value![0] as string, /^2\.25\.[1-9]\d*$/)
       assert.deepEqual(elements['00020003'], elements['00080018'])
       // the magnitude of complex values may differ in the last bit
-      assertSameElements(elements, expected[name][index], data[name].dtype === 'complex64' ? 1 : 0, `${name}[${index}].`)
+      const python = { ...expected[name][index], '00020002': { vr: 'UI', Value: [ENHANCED_MR] }, '00080005': { vr: 'CS', Value: ['ISO_IR 192'] }, '00080016': { vr: 'UI', Value: [ENHANCED_MR] } }
+      assertSameElements(elements, python, data[name].dtype === 'complex64' ? 1 : 0, `${name}[${index}].`)
     })
     assert.equal(new Set(files.map((file) => decode(file, 132)['00080018'].Value![0])).size, files.length, 'instances')
   }
@@ -127,4 +130,14 @@ test('images are written as the DICOM files of Python', async () => {
   assert.match(warnings.join(), /clipped/)
   // (rows, columns) are (x, y)
   assert.deepEqual([...new Uint16Array(clipped.slice(-8).buffer)], [0, 65535, 1, 8])
+
+  // constant dimensions are written in full, and maps of different magnitude keep their values and the text its characters
+  const maps = tensor([2000, 0.05]).reshape([2, 1, 1, 1, 1]).expand([2, 1, 1, 2, 4])
+  const [file] = await new IData(maps, headers.single).toDicom({ seriesDescription: 'T₁ é', rescaleSlope: 'frame' })
+  const elements = decode(file, 132)
+  assert.deepEqual([elements['00280010'].Value, elements['00280011'].Value], [[4], [2]])
+  assert.equal(new TextDecoder().decode(Uint8Array.from(elements['0008103E'].Value![0] as string, (c) => c.charCodeAt(0))), 'T₁ é')
+  const slopes = (elements['52009230'].Value as Json[]).map((frame) => (frame['00289145'].Value![0] as Json)['00281053'].Value![0] as number)
+  const stored = new Uint16Array(file.slice(-32).buffer)
+  assert.ok(Math.abs(stored[0] * slopes[0] - 2000) < 0.1 && Math.abs(stored[8] * slopes[1] - 0.05) < 1e-5)
 })
