@@ -5,7 +5,7 @@ nothing is uploaded.
 
 **Try it: https://fzimmermann89.github.io/mrapp/**
 
-- Reads ISMRMRD, Siemens Twix and MR2 files, or demo data from Zenodo.
+- Reads ISMRMRD, Siemens Twix and MR2 files, also from Zenodo links, and comes with a demo scan.
 - Direct, SENSE, GRAPPA, TV, TGV, wavelet, low rank, Gaussian splat, plug-and-play, MoDL and quantitative
   reconstructions.
 - Built-in denoiser and MoDL network, or your own ONNX networks.

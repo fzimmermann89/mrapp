@@ -16,7 +16,7 @@
  * PyTorch in MODL=<folder>, by default ~/.cache/mrapp-modl: fastmri.json with the image and the fully sampled image of
  * each measurement.
  *
- * URL=http://127.0.0.1:5173/ tests the development server instead. SITE=full|pages|unisolated runs one site, ONLY=radial,cartesian only those fixtures and ONLY=extras only what follows them, ONLY=denoiser only the built-in denoiser, ONLY=modl only the built-in MoDL. GPU=swiftshader uses the software WebGPU adapter, GPU=none runs without WebGPU. ZENODO=1 also downloads the demo measurement from zenodo.org. REAL=<file> also reconstructs that measurement.
+ * URL=http://127.0.0.1:5173/ tests the development server instead. SITE=full|pages|unisolated runs one site, ONLY=radial,cartesian only those fixtures and ONLY=extras only what follows them, ONLY=denoiser only the built-in denoiser, ONLY=modl only the built-in MoDL. GPU=swiftshader uses the software WebGPU adapter, GPU=none runs without WebGPU. REAL=<file> also reconstructs that measurement.
  */
 import { execSync, spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -270,14 +270,12 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
   }
 
   try {
-  /** ZENODO=1 downloads the demo measurement from zenodo.org and reconstructs it. */
+  /** Load the demo measurement and reconstruct it. */
   async function demo() {
-    if (!process.env.ZENODO) return;
     await click(`[...document.querySelectorAll("button")].find((e) => e.textContent.startsWith("Load demo data"))`);
-    await waitFor(`${ready} && document.body.textContent.includes("Subject01-Brain-T2_average0")`, 300);
+    await waitFor(`${ready} && document.body.textContent.includes("brain.h5")`, 60);
     const result = await reconstruct("direct_reconstruction", "cpu");
-    check(!result.error && Math.hypot(...result.data) > 0, `${kind}: demo measurement of Zenodo reconstructs, ${result.error ?? `shape ${result.shape} on ${result.engine}`}`);
-    check(page.external.length > 0 && page.external.every((address) => address.startsWith("https://zenodo.org/")), `${kind}: only zenodo.org is asked for the demo`);
+    check(!result.error && norm(result.data) > 0, `${kind}: the demo measurement reconstructs, ${result.error ?? `shape ${result.shape} on ${result.engine}`}`);
   }
   if (denoiser !== undefined) {
     const offered = await evaluate(`!!${field("params.post_denoiser")}.parentElement.querySelector('select option[value="score-qmri"]')`);

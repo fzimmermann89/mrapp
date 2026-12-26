@@ -64,12 +64,12 @@ export function ReconstructionForm({ algorithms, file, onFile, ready, running, o
     return () => controller.abort();
   });
 
-  async function loadZenodo(from = link) {
+  async function fetchMeasurement(get: (signal: AbortSignal) => Promise<File> = (signal) => downloadZenodoFile(link, signal)) {
     const controller = new AbortController();
     setDownload(controller);
     setDownloadError("");
     try {
-      const measurement = await downloadZenodoFile(from, controller.signal);
+      const measurement = await get(controller.signal);
       if (!controller.signal.aborted) handleFileChange(measurement);
     } catch (error) {
       if (!controller.signal.aborted && error instanceof Error) setDownloadError(error.message);
@@ -143,24 +143,21 @@ export function ReconstructionForm({ algorithms, file, onFile, ready, running, o
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return;
                 event.preventDefault();
-                if (link) void loadZenodo();
+                if (link) void fetchMeasurement();
               }}
             />
-            <Button type="button" variant="outline" className="w-20 shrink-0" disabled={!link && !download} onClick={() => (download ? download.abort() : loadZenodo())}>
+            <Button type="button" variant="outline" className="w-20 shrink-0" disabled={!link && !download} onClick={() => (download ? download.abort() : fetchMeasurement())}>
               {download ? "Cancel" : "Load"}
             </Button>
           </div>
           <button
             type="button"
             className="text-xs text-[var(--color-muted-foreground)] underline underline-offset-2 hover:text-[var(--color-foreground)] disabled:opacity-50"
-            title={`Downloads ${demo.size} from zenodo.org`}
+            title={demo.source}
             disabled={!!download}
-            onClick={() => {
-              setLink(demo.link);
-              void loadZenodo(demo.link);
-            }}
+            onClick={() => void fetchMeasurement(demo.load)}
           >
-            Load demo data: {demo.label} ({demo.size})
+            Load demo data: {demo.label}
           </button>
           {downloadError && (
             <p role="alert" className="text-xs text-[var(--color-destructive)]">

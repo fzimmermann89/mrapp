@@ -59,9 +59,12 @@ export async function downloadZenodoFile(link: string, signal: AbortSignal): Pro
   }
 }
 
-/** A public measurement to try the reconstructions on: T2-weighted brain at 0.6 T, one average of three slices, from the IBT data of the A4IM project (CC BY 4.0). */
+/**
+ * The measurement that the app serves to try the reconstructions on: a T2-weighted brain slice at 0.6 T with 14 coils,
+ * every second line and 24 calibration lines, which `demo.py` makes from the IBT data of the A4IM project (CC BY 4.0).
+ */
 export const demo = {
-  label: "Brain at 0.6 T",
-  size: "26 MB",
-  link: "https://zenodo.org/records/18847561/files/Subject%2001.zip#Subject 01/Qualitative protocol/Subject01-Brain/ISMRMRD/Averages/Subject01-Brain-T2_average0.h5",
+  label: "Brain at 0.6 T, 2× undersampled (3 MB)",
+  source: "IBT data for A4IM project, zenodo.org/records/18847561, CC BY 4.0",
+  load: async (signal: AbortSignal) => new File([await (await fetch("demo/brain.h5", { signal })).blob()], "brain.h5"),
 };
