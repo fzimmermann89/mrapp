@@ -11,7 +11,8 @@ type Apply = (x: Tensor) => Tensor
 function withAdjointAsBackward(forward: Apply, adjoint: Apply): Apply {
   return (x) =>
     record(
-      noGrad(() => forward(x)),
+      // the graph of the result is not that of `x`, also if `forward` returns its input
+      tidy(() => noGrad(() => forward(x.requiresGrad ? x.detach() : x))),
       [x],
       (grad) => [withAdjointAsBackward(adjoint, forward)(grad)],
       [],

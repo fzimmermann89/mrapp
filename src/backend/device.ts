@@ -120,7 +120,7 @@ export interface InitOptions extends CpuOptions {
  * @throws If WebGPU or the requested adapter is not available.
  */
 export async function init(options: InitOptions = {}): Promise<GPUDevice | undefined> {
-  if (options.backend === 'cpu' && device) destroy()
+  if ((options.backend === 'cpu' && device) || (options.backend === 'gpu' && cpu.active())) destroy()
   if (options.backend === 'cpu' || cpu.active()) return void (await cpu.init(options))
   if (options.poolLimit !== undefined) poolLimit = options.poolLimit
   if (options.device) {
@@ -324,8 +324,8 @@ export function upload(data: TypedArray): Buffer {
 }
 
 /**
- * The bytes of a block of the CPU backend in place, once the queued kernels have run. The view is only valid
- * until memory is acquired, which may move a memory that is not shared.
+ * The bytes of a block of the CPU backend in place, which are those of the queued kernels after `sync`. The view is
+ * only valid until memory is acquired, which may move a memory that is not shared.
  */
 export const view = cpu.view
 

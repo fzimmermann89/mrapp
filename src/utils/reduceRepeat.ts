@@ -26,8 +26,8 @@ export async function reduceRepeat(x: Tensor, tol = 1e-6, dims?: readonly number
       if (x.dtype === 'complex64') values = values.viewAsReal()
       if (x.dtype === 'bool') values = values.cast('int32')
       // if the distance between maximum and minimum is at most the tolerance, all values are the same
-      const allowed = isFloating(values.dtype) ? tol : 0
-      return stack(undecided.map((d) => values.max(d).sub(values.min(d)).le(allowed).all()))
+      const close = (high: Tensor, low: Tensor): Tensor => (isFloating(values.dtype) ? high.sub(low).le(tol) : high.eq(low))
+      return stack(undecided.map((d) => close(values.max(d), values.min(d)).all()))
     })
     const constant = await repeats.data()
     repeats.dispose()

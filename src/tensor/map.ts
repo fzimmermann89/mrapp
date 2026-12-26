@@ -636,7 +636,7 @@ const castSpecs = new Map<DType, string>()
  * Convert to `dtype`.
  *
  * Complex to real keeps the real part, float to integer truncates towards zero and any dtype to `bool` is true where
- * the value, for complex values its real part, is not zero. A tensor that has the dtype already is returned as it is.
+ * the value is not zero. A tensor that has the dtype already is returned as it is.
  * Differentiable if `dtype` is `float32` or `complex64`.
  *
  * @param x - Tensor to convert.
@@ -644,6 +644,7 @@ const castSpecs = new Map<DType, string>()
  */
 export function cast(x: Tensor, dtype: DType): Tensor {
   if (x.dtype === dtype) return x
+  if (isComplex(x.dtype) && dtype === 'bool') return ne(x, 0)
   let name = castSpecs.get(dtype)
   if (!name) {
     name = `cast:${dtype}`

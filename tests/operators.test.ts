@@ -46,6 +46,9 @@ test('operator algebra', async () => {
   await assertClose(await a.operatorNorm(x), [[2]], 1e-3)
   // gradients go through the adjoint
   await assertClose(m.grad((t) => a.forward(t).abs().square().sum(), [x])[0], x.mul(8))
+  // also if the operator returns its input
+  const same = new m.operators.DownSamplingOp(-1, [4], [4])
+  await assertClose(m.grad((t) => same.forward(t.mul(3)).real().sum(), [x])[0], m.full([3, 4], 3).cast('complex64'))
 })
 
 test('Gaussian blobs in image space and k-space match the Python package', async () => {

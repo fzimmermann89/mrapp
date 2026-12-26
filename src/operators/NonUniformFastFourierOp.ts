@@ -521,19 +521,6 @@ export class NonUniformFastFourierOp extends LinearOperator {
 }
 
 /**
- * Enforce hermitian symmetry on a kernel along its last `rank` dimensions: the mean of the kernel and its complex
- * conjugate mirrored at index zero.
- *
- * @param kernel - Kernel with the zero lag at index zero of each of the last `rank` dimensions.
- * @param rank - Number of dimensions of the symmetry.
- * @returns The full hermitian kernel in the shape of `kernel`.
- */
-export function symmetrize(kernel: Tensor, rank: number): Tensor {
-  const flipped = range(rank).reduce((x, k) => x.flip(k - rank).roll(1, k - rank), kernel)
-  return kernel.add(flipped.conj()).mul(0.5)
-}
-
-/**
  * Calculate the convolution kernel of the Gram operator of a non-uniform Fourier transform.
  *
  * @param weight - Real weights of shape `(separate, joint, samples)`: ones or density compensation weights.
@@ -564,7 +551,7 @@ export function gramNufftKernel(weight: Tensor, omega: Float64Array, shape: Shap
         return cat([positive, gap, negative.narrow(dim, 1, n - 1)].filter((t) => t.shape.at(dim)), dim)
       })
     }
-    // the real part of the transform is the transform of the hermitian part, see `symmetrize`
+    // the real part of the transform is the transform of the hermitian part
     return part([])
       .fft(range(rank).map((k) => k - rank))
       .real()

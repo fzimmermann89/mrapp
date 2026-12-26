@@ -60,14 +60,15 @@ export const release = (block: Block): void => memory.release(block)
 
 export { upload }
 
-/** The bytes of a block in the memory, once all queued kernels have run. */
-export async function view(block: Block, byteOffset: number, bytes: number): Promise<Uint8Array> {
-  await queue.sync()
-  return new Uint8Array(memory.asInts().buffer, block.pointer + byteOffset, bytes)
-}
+/** The bytes of a block in the memory. They are those of the queued kernels after `sync`. */
+export const view = (block: Block, byteOffset: number, bytes: number): Uint8Array => new Uint8Array(memory.asInts().buffer, block.pointer + byteOffset, bytes)
 
 /** A copy of `bytes` bytes of a block from `byteOffset` on, once all queued kernels have run. */
-export const download = async (block: Block, byteOffset: number, bytes: number): Promise<ArrayBuffer> => (await view(block, byteOffset, bytes)).slice().buffer
+export async function download(block: Block, byteOffset: number, bytes: number): Promise<ArrayBuffer> {
+  await queue.sync()
+  // a memory that is not shared moves when it grows, so nothing may run between the view and the copy
+  return view(block, byteOffset, bytes).slice().buffer
+}
 
 /** Resolves when all queued kernels have run. */
 export const sync = (): Promise<void> => queue.sync()

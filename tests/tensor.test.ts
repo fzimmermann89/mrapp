@@ -67,7 +67,6 @@ test('views and indexing', async () => {
   await assertClose(m.arange(5).fftshift([0]).ifftshift([0]), m.arange(5))
   await assertClose(m.cat([x.index(0, 0), x.index(1, 2)]), [0, 1, 2, 3, 20, 21, 22, 23])
   await assertClose(m.stack([x.index(0, 0, [0, 2]), x.index(1, 2, [0, 2])], 1), [[0, 20], [1, 21]])
-  await assertClose(m.tensor([[1, 2]]).tile([2, 2]), [[1, 2, 1, 2], [1, 2, 1, 2]])
   await assertClose(x.indexSelect(2, [3, 0]).index(0), [[3, 0], [7, 4], [11, 8]])
   await assertClose(m.arange(4).indexAdd(0, [1, 1, 0, 1], 3), [2, 4, 0])
   await assertClose(x.permute([2, 1, 0]).indexAdd(0, [1, 1, 0, 1], 2).index(null, 0, 1), [14, 40])
@@ -113,6 +112,10 @@ test('reductions and contractions', async () => {
   const big = m.ones([3000, 1000])
   await assertClose(big.sum(), 3e6)
   await assertClose(big.sum(1).index([0, 2]), [1000, 1000])
+  // long sums of few columns stay accurate
+  await assertClose(m.full([2e6, 2], 0.1).sum(0), [2e5, 2e5], 1e-4)
+  await assertClose(m.zeros([2, 3, 0]).matmul(m.zeros([2, 0, 2])).add(1), m.ones([2, 3, 2]))
+  assert.deepEqual([...(await m.tensor([c(0, 1), c(0)]).any(0).data()), ...(await m.arange(2 ** 24, 2 ** 24 + 2, 1, 'int32').data())], [1, 2 ** 24, 2 ** 24 + 1])
   const a = m.tensor([[1, 2], [3, 4]])
   const b = m.tensor([[0, 1], [1, 0]])
   await assertClose(a.matmul(b), [[2, 1], [4, 3]])
@@ -164,12 +167,16 @@ test('gradients', async () => {
   // second derivative through createGraph
   const second = m.grad((t) => m.grad((u) => u.pow(3).sum(), [t], true)[0].sum(), [x])[0]
   await assertClose(second, x.mul(6))
+  // operands of an einsum that broadcast
+  const [column] = m.grad((t) => m.einsum('ij,j->i', t, x).sum(), [m.ones([2, 1])])
+  await assertClose(column, [[1], [1]])
   const indices = m.tensor(Int32Array.from([2, 0, -2, 1]), { shape: [2, 2] })
   const taken = (t: m.Tensor): m.Tensor => t.takeAlongDim(indices, 1).mul(m.tensor([[1, 2], [3, 4]])).sum()
   await assertClose(m.grad(taken, [m.tensor([[1, 2, 3], [4, 5, 6]])])[0], [[2, 0, 1], [0, 7, 0]])
   // indices computed on the device have no host copy for the sum by target
   const computed = m.tensor(Int32Array.from([3, 1, 1])).sub(1)
   await assertClose(m.grad((t) => t.indexSelect(0, computed).mul(m.tensor([1, 2, 3])).sum(), [x])[0], [5, 0, 1])
+  await assertClose(m.grad((t) => t.indexSelect(1, computed.index([0, 1])).sum(), [m.ones([2, 3])])[0], [[0, 0, 1], [0, 0, 1]])
   // as PyTorch: the product of the other elements also at zeros, and ties share the gradient of an extremum
   await assertClose(m.grad((t) => t.prod(), [m.tensor([0, 2, 3])])[0], [6, 0, 0])
   await assertClose(m.grad((t) => t.prod(1).sum(), [m.tensor([[0, 0, 3], [1, 2, 3]])])[0], [[0, 0, 0], [6, 3, 2]])

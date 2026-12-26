@@ -131,7 +131,9 @@ export const onesLike = (x: Tensor): Tensor => ones(x.shape, x.dtype)
 export function arange(start: number, stop?: number, step = 1, dtype: DType = 'float32'): Tensor {
   if (stop === undefined) return arange(0, start, step, dtype)
   const n = Math.max(0, Math.ceil((stop - start) / step))
-  return tensor(Float32Array.from({ length: n }, (_, i) => start + i * step), { dtype })
+  const values = dtype === 'int32' ? new Int32Array(n) : new Float32Array(n)
+  for (let i = 0; i < n; i++) values[i] = start + i * step
+  return tensor(values, { dtype })
 }
 
 /**
@@ -545,30 +547,6 @@ export const ifftshift = (x: Tensor, dims: number[]): Tensor =>
     dims.map((d) => -(x.shape[normalizeDim(d, x.rank)] >> 1)),
     dims,
   )
-
-/**
- * Repeat the whole tensor `repeats[d]` times along dimension `d`.
- *
- * If `repeats` has more entries than `x` has dimensions, dimensions of size one are prepended to `x`. If it has fewer,
- * the missing trailing entries are one: `repeats` is aligned with the first dimensions, where `torch.tile` aligns it
- * with the last.
- *
- * @param x - Tensor to repeat.
- * @param repeats - Number of repetitions per dimension.
- */
-export function tile(x: Tensor, repeats: readonly number[]): Tensor {
-  const lead = repeats.length - x.rank
-  const shape = [...new Array<number>(Math.max(0, lead)).fill(1), ...x.shape]
-  const interleaved = shape.flatMap((n) => [1, n])
-  const expanded = expand(
-    reshape(x, interleaved),
-    shape.flatMap((n, d) => [repeats[d] ?? 1, n]),
-  )
-  return reshape(
-    expanded,
-    shape.map((n, d) => n * (repeats[d] ?? 1)),
-  )
-}
 
 /**
  * View a complex tensor as a `float32` tensor with a last dimension of size two holding real and imaginary part, as

@@ -7,7 +7,6 @@ import { stack, tidy } from '../tensor/index.ts'
 import type { Shape, Tensor } from '../tensor/index.ts'
 import { applyLowres } from '../utils/interpolate.ts'
 import { padOrCrop } from '../utils/padOrCrop.ts'
-import { vectorNorm } from '../utils/vectorNorm.ts'
 import { registerMr2 } from './Dataclass.ts'
 import { IData } from './IData.ts'
 import { IHeader } from './IHeader.ts'
@@ -161,7 +160,7 @@ export class CsmData extends IData {
   private static fromLowres(idata: IData, estimate: (x: Tensor) => Tensor, downsampledSize?: number | SpatialDimension<number>): CsmData {
     const csm = tidy(() => {
       const upsampled = applyLowres(estimate, getDownsampledSize(idata.data.shape, downsampledSize), [-3, -2, -1])(idata.data)
-      return upsampled.div(vectorNorm(upsampled, -4, true).clamp(1e-9))
+      return upsampled.div(upsampled.norm(-4, true).clamp(1e-9))
     })
     return new this(csm, idata.header)
   }

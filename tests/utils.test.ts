@@ -3,23 +3,23 @@ import { test } from 'node:test'
 import * as m from '../src/index.ts'
 import { assertClose, c, loadFixture, useGPU } from './helpers.ts'
 
-const { splitIdx, summarizeObject, summarizeValues, vectorNorm } = m.utils
+const { splitIdx, summarizeObject, summarizeValues } = m.utils
 
 useGPU()
 
-test('splitIdx, vectorNorm and varimax match the Python package', async () => {
+test('splitIdx, norm and varimax match the Python package', async () => {
   const ref = loadFixture('utils')
   await assertClose(splitIdx(ref.idx, 5), ref.split)
   await assertClose(splitIdx(ref.idx, 6, 2), ref.split_overlap)
   await assertClose(splitIdx(ref.idx, 6, 2, true), ref.split_cyclic)
   assert.throws(() => splitIdx(ref.idx, 3, 3), /Overlap/)
 
-  await assertClose(vectorNorm(ref.x, -1), ref.norm)
-  await assertClose(vectorNorm(ref.x), ref.norm_all)
-  assert.deepEqual(vectorNorm(ref.x, -1, true).shape, [3, 1])
+  await assertClose(ref.x.norm(-1), ref.norm)
+  await assertClose(ref.x.norm(), ref.norm_all)
+  assert.deepEqual(ref.x.norm(-1, true).shape, [3, 1])
   // the gradient is zero at zero vectors
-  await assertClose(m.grad((x) => vectorNorm(x, -1).sum(), [ref.x.real()])[0], ref.norm_grad)
-  await assertClose(m.grad((x) => vectorNorm(x, -1).sum(), [ref.x])[0].index(1), m.zeros([4], 'complex64'))
+  await assertClose(m.grad((x) => x.norm(-1).sum(), [ref.x.real()])[0], ref.norm_grad)
+  await assertClose(m.grad((x) => x.norm(-1).sum(), [ref.x])[0].index(1), m.zeros([4], 'complex64'))
 
   await assertClose(m.algorithms.varimax(ref.phi), ref.varimax, 2e-3, 2e-3)
   await assertClose(m.algorithms.varimax(ref.phi, 0.5, 3), ref.orthomax, 1e-3, 1e-3)

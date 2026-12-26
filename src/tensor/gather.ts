@@ -62,7 +62,8 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<${wgslType(x.dty
     (g) => {
       const labels = shape.map((_, k) => `d${k}`)
       const selects = cast(eq(unsqueeze(remainder(indices, x.shape[d]), -1), arange(x.shape[d])), g.dtype)
-      return [contract([labels, [...labels, 'source']], labels.with(d, 'source'), [g, selects])]
+      const indexLabels = [...labels.slice(labels.length - indices.rank), 'source']
+      return [contract([labels, indexLabels], labels.with(d, 'source'), [g, selects])]
     },
     [indices],
   )

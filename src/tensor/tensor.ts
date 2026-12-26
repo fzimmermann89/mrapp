@@ -678,10 +678,6 @@ export class Tensor {
   roll(shifts: number | number[], dims: number | number[]): Tensor {
     return views.roll(this, shifts, dims)
   }
-  /** Repeat the tensor along its dimensions, see `tile`. */
-  tile(repeats: readonly number[]): Tensor {
-    return views.tile(this, repeats)
-  }
   /** Move the zero frequency to the centre of `dims`, see `fftshift`. */
   fftshift(dims: number[]): Tensor {
     return views.fftshift(this, dims)
@@ -973,6 +969,6 @@ export function tensor(data: TensorLike, options: { shape?: Shape; dtype?: DType
     throw new Error(`Got ${values.length} values for shape [${shape}] of ${dtype}`)
   }
   const out = new Tensor(new Storage(upload(values.length ? values : new Float32Array(4))), shape, dtype)
-  if (dtype === 'int32') out.host = values as Int32Array
+  if (dtype === 'int32') out.host = Int32Array.from(values)
   return out
 }

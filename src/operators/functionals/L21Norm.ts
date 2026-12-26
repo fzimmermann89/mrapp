@@ -1,6 +1,5 @@
 import { Tensor, broadcastShapes, expand, normalizeDim, sizeOf, tensor, where } from '../../tensor/index.ts'
 import type { Shape } from '../../tensor/index.ts'
-import { vectorNorm } from '../../utils/vectorNorm.ts'
 import { ElementaryProximableFunctional, throwIfNegativeOrComplex } from '../Functional.ts'
 import type { ElementaryFunctionalOptions } from '../Functional.ts'
 
@@ -57,7 +56,7 @@ export class L21Norm extends ElementaryProximableFunctional {
    */
   forward(x: Tensor): Tensor {
     const { diff, group, outer } = this.prepare(x)
-    let value = vectorNorm(this.weight.mul(diff), group, true)
+    let value = this.weight.mul(diff).norm(group, true)
     if (outer.length && this.divideByN) value = value.mean(outer, true)
     else if (outer.length) value = value.sum(outer, true)
     if (!this.keepdim) value = value.squeeze([...group, ...outer])
@@ -79,7 +78,7 @@ export class L21Norm extends ElementaryProximableFunctional {
     const { diff, group, radius } = this.prepare(x)
     if (diff.shape.join() !== x.shape.join()) throw new Error('Proximal mappings cannot expand the input shape')
     checkGroupScalar(tensorShape(sigma), diff.shape, group, 'sigma')
-    const norm = vectorNorm(diff, group, true)
+    const norm = diff.norm(group, true)
     const threshold = radius.mul(sigma)
     const factor = where(norm.gt(threshold), threshold.div(where(norm.gt(0), norm, 1)).neg().add(1), 0)
     return where(threshold.eq(0), x, this.target.add(diff.mul(factor)))
@@ -101,7 +100,7 @@ export class L21Norm extends ElementaryProximableFunctional {
     if (diff.shape.join() !== x.shape.join()) throw new Error('Proximal mappings cannot expand the input shape')
     checkGroupScalar(tensorShape(sigma), diff.shape, group, 'sigma')
     const shifted = x.sub(this.target.mul(sigma))
-    const denominator = vectorNorm(shifted, group, true).maximum(radius)
+    const denominator = shifted.norm(group, true).maximum(radius)
     const factor = radius.div(where(denominator.gt(0), denominator, 1))
     const step = sigma instanceof Tensor ? sigma : tensor(sigma)
     return where(step.eq(0), x, shifted.mul(factor))

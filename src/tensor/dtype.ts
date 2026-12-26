@@ -98,7 +98,7 @@ export const scalarDType = (value: Scalar): DType => {
  * WGSL converting the expression `x` of type `from` to type `to`.
  *
  * Conversion to `complex64` sets the imaginary part to zero, conversion from it keeps the real part only. Conversion to
- * `bool` tests for a non-zero value (of the real part, for complex values), and float to integer truncates towards
+ * `bool` tests for a non-zero value, for complex values that of the real part, and float to integer truncates towards
  * zero.
  *
  * @param x - WGSL expression of the stored type of `from`.

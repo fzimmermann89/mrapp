@@ -297,8 +297,10 @@ const reduce: Handler = (key, meta, blocks) => {
   const operands = [...inputs, out]
   const reduced = merge(shape, operands, meta[extra], shape.length)
   const kept = merge(shape, operands, 0, meta[extra])
-  if (op === 'sum' && matmul(dtype, shape, inputs, out, kept, reduced)) return
-  const score = (d: number): number => inputs.filter((x) => x.steps[d] === 0 || x.steps[d] === bytesOf(x.stored)).length + Math.min(shape[d], 1024) / 2048
+  if (op === 'sum' && product(shape) > 0 && matmul(dtype, shape, inputs, out, kept, reduced)) return
+  // short blocks are slow whatever their layout is
+  const inBlocks = (x: Operand, d: number): boolean => shape[d] >= 16 && (x.steps[d] === 0 || x.steps[d] === bytesOf(x.stored))
+  const score = (d: number): number => inputs.filter((x) => inBlocks(x, d)).length + Math.min(shape[d], 1024) / 2048
   let along = -1
   for (let d = kept; d < kept + reduced; d++) if (along < 0 || score(d) > score(along)) along = d
   // an empty reduction writes its neutral element, which only the kernel by elements does

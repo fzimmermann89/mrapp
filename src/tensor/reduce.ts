@@ -2,7 +2,7 @@
 import { backend, kernelHead, run } from '../backend/device.ts'
 import { isComplex, promote, wgslCast, wgslType } from './dtype.ts'
 import type { DType } from './dtype.ts'
-import { META_INPUTS, PRELUDE, abs, add, cast, conj, div, eq, mul, mulConj, sqrt, square, stridedMeta, sub } from './map.ts'
+import { META_INPUTS, PRELUDE, abs, add, cast, conj, div, eq, mul, mulConj, sqrt, square, stridedMeta, sub, where } from './map.ts'
 import { MAX_RANK, Tensor, record, sizeOf, tensor } from './tensor.ts'
 import type { Shape } from './tensor.ts'
 import { expand, normalizeDim, pad, permute, reshape } from './views.ts'
@@ -337,13 +337,11 @@ export const max = extremum('max')
 export const min = extremum('min')
 
 /**
- * Whether any element over `dims` is true or not zero, as `bool`. By default over all dimensions. Of complex values the
- * real part is tested.
+ * Whether any element over `dims` is true or not zero, as `bool`. By default over all dimensions.
  */
 export const any = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => reduce(cast(x, 'bool'), 'max', dims, keepdim)
 /**
- * Whether all elements over `dims` are true or not zero, as `bool`. By default over all dimensions. Of complex values
- * the real part is tested.
+ * Whether all elements over `dims` are true or not zero, as `bool`. By default over all dimensions.
  */
 export const all = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => reduce(cast(x, 'bool'), 'min', dims, keepdim)
 
@@ -371,13 +369,17 @@ export const argmin = (x: Tensor, dim: number, keepdim = false): Tensor => reduc
 /**
  * Euclidean norm `sqrt(sum(|x|^2))` over `dims`, by default over all dimensions, as `float32`.
  *
- * The gradient is not finite where the norm is zero; `utils.vectorNorm` has a zero gradient there.
+ * The gradient is zero where the norm is zero, as in PyTorch.
  *
  * @param x - Real or complex tensor.
  * @param dims - Dimensions to reduce, by default all.
  * @param keepdim - Keep the reduced dimensions with size one.
  */
-export const norm = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => sqrt(sum(square(abs(x)), dims, keepdim))
+export function norm(x: Tensor, dims?: number | number[], keepdim = false): Tensor {
+  const squared = sum(square(abs(x)), dims, keepdim)
+  const zero = eq(squared, 0)
+  return where(zero, 0, sqrt(where(zero, 1, squared)))
+}
 
 /**
  * Variance `sum(|x - mean(x)|^2) / (n - correction)` over `dims`, as `torch.var`. Real, also for complex tensors.
@@ -455,15 +457,11 @@ export function contract(labels: string[][], output: string[], operands: Tensor[
       if (new Set(labels[k]).size !== labels[k].length) throw new Error('Gradients of repeated labels are not supported')
       const others = operands.filter((_, j) => j !== k).map((o) => conj(o))
       const otherLabels = labels.filter((_, j) => j !== k)
-      const available = labels[k].filter((l) => output.includes(l) || otherLabels.some((ls) => ls.includes(l)))
+      // the gradient is summed over the dimensions along which the operand was broadcast
+      const available = labels[k].filter((l, d) => x.shape[d] !== 1 && (output.includes(l) || otherLabels.some((ls) => ls.includes(l))))
       const partial = contract([output, ...otherLabels], available, [g, ...others])
-      return expand(
-        reshape(
-          partial,
-          labels[k].map((l) => (available.includes(l) ? partial.shape[available.indexOf(l)] : 1)),
-        ),
-        labels[k].map((l, d) => (available.includes(l) ? partial.shape[available.indexOf(l)] : x.shape[d])),
-      )
+      const shape = labels[k].map((l) => (available.includes(l) ? partial.shape[available.indexOf(l)] : 1))
+      return expand(reshape(partial, shape), x.shape)
     })
   return record(out, operands, cotangents, operands)
 }
@@ -551,7 +549,7 @@ export function vdot(a: Tensor, b: Tensor, dims?: number | number[], keepdim = f
 export function cumsum(x: Tensor, dim: number): Tensor {
   const d = normalizeDim(dim, x.rank)
   const still = x.shape.slice(d + 1).map((): [number, number] => [0, 0])
-  let out = x
+  let out = x.dtype === 'bool' ? cast(x, 'int32') : x
   // adding the tensor shifted by `width`: each element then holds the sum of the up to `2 * width` elements that end at it
   for (let width = 1; width < x.shape[d]; width *= 2) out = add(out, pad(out, [[width, -width], ...still]))
   return out

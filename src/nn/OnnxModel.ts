@@ -1,5 +1,5 @@
 import type * as Ort from 'onnxruntime-web'
-import { backend, flush, getDevice, handBack, isNode, threads, view } from '../backend/device.ts'
+import { backend, flush, getDevice, handBack, isNode, sync, threads, view } from '../backend/device.ts'
 import type { Block } from '../backend/device.ts'
 import { bytesOf, copy, tensor, tidy } from '../tensor/index.ts'
 import type { DType } from '../tensor/index.ts'
@@ -163,7 +163,8 @@ export class OnnxModel {
     const feed = async (x: Tensor): Promise<Ort.Tensor> => {
       const options = { dataType: x.dtype as 'float32', dims: x.shape }
       if (backend() === 'gpu') return ort.Tensor.fromGpuBuffer(x.storage.buffer as GPUBuffer, options)
-      const bytes = await view(x.storage.buffer as Block, 0, x.size * bytesOf(x.dtype))
+      await sync()
+      const bytes = view(x.storage.buffer as Block, 0, x.size * bytesOf(x.dtype))
       // a memory that is not shared moves when it grows, which other work may cause while the network runs
       const stable = bytes.buffer instanceof ArrayBuffer ? bytes.slice() : bytes
       return new ort.Tensor(options.dataType, new (x.dtype === 'int32' ? Int32Array : Float32Array)(stable.buffer as ArrayBuffer, stable.byteOffset, x.size), options.dims)
