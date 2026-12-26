@@ -321,7 +321,7 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
     radial: [["direct_reconstruction", {}, 1e-3], ["sense", {}, 1e-2], ["sense", { iterations: 3 }, 1e-3], ["tv", { iterations: 30 }, 1e-2], ["wavelet", { iterations: 30 }, 1e-2], ["tgv", { iterations: 30 }, 1e-2], ["gaussian_splat", { gaussians: 64, iterations: 20 }, 0.2]],
     cartesian: [["direct_reconstruction", {}, 1e-3], ["sense", {}, 1e-3], ["grappa", {}, 1e-3], ["tv", { iterations: 30 }, 1e-2],
       // the two repetitions of this fixture stand in for a series
-      ["low_rank", { iterations: 5 }, 1e-2], ["low_rank", { mode: "local", patch_size: 4, iterations: 5 }, 1e-2], ["quantitative", { times_ms: "10,50" }, 1e-2]],
+      ["low_rank", { mode: "global", iterations: 5 }, 1e-2], ["low_rank", { iterations: 5 }, 1e-2], ["quantitative", { times_ms: "10,50" }, 1e-2]],
   };
   // The readouts of these fixtures have different slice orientations: they test the readers, and the library refuses to make an image of them.
   const unfit = ["twix_vb", "twix_vd", "mr2"];
@@ -418,11 +418,14 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
     const fetched = () => requested.filter((path) => path.endsWith("models/score-qmri.onnx")).length;
     const distance = (a, b) => norm(a.map((value, i) => value - b[i])) / norm(b);
     if (local) check(fetched() === 0, "the network was not fetched before the denoiser was used");
+    // the settings of the reference
+    const denoised = { post_denoiser: "score-qmri", post_denoiser_noise: "manual", post_denoiser_noise_percent: 2 };
     for (const [name, expected] of Object.entries(references)) {
       const file = [join(fixtures, name), ...(process.env.MEASUREMENTS ?? "").split(",")].find((path) => path.endsWith(name) && existsSync(path));
       if (!file) continue;
       console.log(`${name}: ${await load(file)}`);
       await choose("params.trajectory_calculator", "cartesian");
+      await choose("params.csm_algorithm", "walsh");
       await waitFor(ready);
       const images = {};
       for (const device of devices) {
@@ -430,16 +433,16 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
         // the first run of each device fetches the network, the second finds it in the cache
         await evaluate(`caches.delete("mrapp-models")`);
         const before = fetched();
-        const [[first, firstStages], most] = await page.peak(() => stages(() => reconstruct("direct_reconstruction", device, { post_denoiser: "score-qmri" })));
+        const [[first, firstStages], most] = await page.peak(() => stages(() => reconstruct("direct_reconstruction", device, denoised)));
         await waitFor(`caches.open("mrapp-models").then((cache) => cache.keys()).then((keys) => keys.length === 1)`, 120);
         // a run on the other device starts a new worker, which has to load the network again
         await reconstruct("direct_reconstruction", devices.find((other) => other !== device) ?? device, { post_denoiser: "none" });
-        const [later, laterStages] = await stages(() => reconstruct("direct_reconstruction", device, { post_denoiser: "score-qmri" }));
+        const [later, laterStages] = await stages(() => reconstruct("direct_reconstruction", device, denoised));
         if (first.error || later.error) {
           check(false, `${name} denoised on ${device}: ${(first.error ?? later.error).split("\n")[0]}`);
           continue;
         }
-        const [again, againStages] = await stages(() => reconstruct("direct_reconstruction", device, { post_denoiser: "score-qmri" }));
+        const [again, againStages] = await stages(() => reconstruct("direct_reconstruction", device, denoised));
         images[device] = later.data;
         check(!local || fetched() === before + 1, `${name} on ${later.engine}: ${plain.seconds} s without denoiser, ${first.seconds} s with it on the first run (${firstStages}), ${later.seconds} s in a new worker (${laterStages}), which took the network from the cache, ${again.seconds} s in the same worker (${againStages}); browser memory up to ${most} MB`);
         check(distance(plain.data, expected.direct) < 1e-3, `${name} on ${device}: direct reconstruction differs from Python by ${distance(plain.data, expected.direct).toExponential(2)} (tolerance 1e-3)`);
@@ -449,6 +452,7 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
     }
     await load(join(fixtures, "ismrmrd_cartesian.h5"));
     await compare("cartesian with score-qmri", "pnp_admm", { denoiser: "score-qmri", iterations: 2 }, 1e-2);
+    await choose("params.csm_algorithm", "auto");
     await choose("params.post_denoiser", "none");
     await choose("params.trajectory_calculator", "auto");
   }

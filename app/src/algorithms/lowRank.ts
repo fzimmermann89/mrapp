@@ -1,7 +1,7 @@
 import * as mr2 from "mr2";
-import { imageScale, separateSliceStacks } from "@/worker/preprocessing";
+import { noiseLevel, separateSliceStacks } from "@/worker/preprocessing";
 import { algorithm } from "./algorithm";
-import { coilSensitivities, densityCompensation, densityWeights, imageFields, iterations } from "./shared";
+import { acquisition, coilSensitivities, densityCompensation, densityWeights, imageFields, iterations } from "./shared";
 
 const local = { mode: ["local"] };
 
@@ -13,7 +13,7 @@ export const lowRank = algorithm({
     ...imageFields,
     ...densityCompensation,
     {
-      key: "mode", group: "solver", type: "string", title: "Mode", default: "global", enum: ["global", "local"],
+      key: "mode", group: "solver", type: "string", title: "Mode", default: "local", enum: ["global", "local"],
       description: "Global shares structure across the full image. Local compares corresponding patches across frames.",
     },
     {
@@ -21,16 +21,16 @@ export const lowRank = algorithm({
       description: "Zero-based axis of frames, echoes or contrasts before the coil and spatial axes. Slices stay independent.",
     },
     {
-      key: "patch_size", group: "solver", type: "integer", title: "Local patch size", default: 8, minimum: 1, visible_when: local,
+      key: "patch_size", group: "solver", type: "integer", title: "Local patch size", default: 4, minimum: 1, visible_when: local,
       description: "Side length in pixels for 2D patches or voxels for 3D patches. Only used in Local mode.",
     },
     {
-      key: "stride", group: "solver", type: "integer", title: "Local patch stride", default: 0, minimum: 0, visible_when: local,
-      description: "Zero uses disjoint patches. Smaller steps increase overlap and may require less regularization.",
+      key: "stride", group: "solver", type: "integer", title: "Local patch stride", default: 2, minimum: 0, visible_when: local,
+      description: "Step between patches, a divisor of the patch size. Smaller steps increase overlap and computation. Zero uses disjoint patches.",
     },
     {
-      key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.02, minimum: 0,
-      description: "Nuclear norm weight relative to the 99th percentile of the direct image magnitude. Retune when changing patch size or overlap.",
+      key: "regularization", group: "solver", type: "number", title: "Regularization", default: 1, minimum: 0,
+      description: "Nuclear norm weight relative to the largest singular value of the noise in the image or patch. Higher values remove more noise, lower values preserve more of the differences between frames.",
     },
     {
       key: "iterations", group: "solver", type: "integer", title: "Iterations", default: 60, minimum: 1,
@@ -48,18 +48,24 @@ export const lowRank = algorithm({
     }
     const ndim = kdata.header.reconMatrix.z > 1 ? 3 : 2;
     const local = params.mode === "local";
+    const size = params.patch_size;
+    const stride = params.stride || size;
+    if (local && size % stride) throw new Error("The patch size must be a multiple of the stride. Otherwise pixels lie in different numbers of patches, which causes stripes.");
     const recon = await mr2.algorithms.reconstruction.LowRankReconstruction.create({
       kdata,
       csm: await coilSensitivities(params.csm_algorithm, kdata, context),
       dcf: await densityWeights(kdata, params),
       seriesDim: axis,
       regularizationWeight: params.regularization,
-      patchSize: local ? Array(ndim).fill(params.patch_size) : undefined,
-      stride: local ? Array(ndim).fill(params.stride || params.patch_size) : undefined,
+      patchSize: local ? Array(ndim).fill(size) : undefined,
+      stride: local ? Array(ndim).fill(stride) : undefined,
       maxIterations: params.iterations,
       callback: iterations(context, "PDHG", params.iterations),
     });
-    recon.regularizationWeight *= await imageScale((await recon.directReconstruction(kdata)).data);
+    // the largest singular value of the noise in a matrix, divided among the patches that overlap in a pixel
+    const image = acquisition(recon).adjoint(kdata.data);
+    const [pixels, overlap] = local ? [size ** ndim, (size / stride) ** ndim] : [image.shape.slice(-3).reduce((a, b) => a * b), 1];
+    recon.regularizationWeight *= ((await noiseLevel(image)) * (Math.sqrt(pixels) + Math.sqrt(image.shape[axis]))) / overlap;
     return recon.forward(kdata);
   },
 });

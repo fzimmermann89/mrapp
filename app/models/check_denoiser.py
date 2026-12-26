@@ -24,7 +24,7 @@ from mr2.data.traj_calculators import KTrajectoryCartesian
 
 FOLDER = Path(__file__).parent
 KINDS = {1: 'T1w complex', 2: 'T2w complex coilwise', 3: 'T2w complex', 4: 'FLAIR complex coilwise', 10: 'T2w magnitude'}
-# what the app sends by default: 2 % noise, T2-weighted, complex input, sharp head
+# what the end-to-end test sets in the app: 2 % noise, T2-weighted, complex input, sharp head
 DEFAULT = {'noise_percent': 2.0, 'contrast': 't2w', 'sharp': True}
 
 

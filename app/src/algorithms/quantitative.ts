@@ -171,8 +171,10 @@ async function matchSignals(signals: Tensor, times: number[], params: Settings):
 }
 
 /** Mapping on the images of one of the methods `solvers`, whose settings it shows with its own. */
-export const quantitative = (solvers: Algorithm[]) =>
-  algorithm({
+export const quantitative = (solvers: Algorithm[]) => {
+  // regularization keeps the noise of the later, darker images out of the fit
+  const initial = solvers.find(({ id }) => id === "tv")!;
+  return algorithm({
     id: "quantitative",
     name: "Quantitative mapping",
     description: "Reconstruct a series and fit T1, T2 or T2* by dictionary matching.",
@@ -180,15 +182,15 @@ export const quantitative = (solvers: Algorithm[]) =>
       ...denoising,
       ...common,
       {
-        key: "reconstruction", group: "solver", type: "string", title: "Image reconstruction", default: solvers[0].id,
+        key: "reconstruction", group: "solver", type: "string", title: "Image reconstruction", default: initial.id,
         enum: solvers.map(({ id }) => id),
       },
       ...mapping,
     ],
     signal_models: signalModels,
     grid_fields: gridFields,
-    // mapping starts with the settings of its first image reconstruction and the first signal model
-    defaults: { ...Object.fromEntries(solvers[0].fields.map((field) => [field.key, field.default])), signal_model: signalDefaults(signalModels[0]) },
+    // mapping starts with the settings of the default image reconstruction and the first signal model
+    defaults: { ...Object.fromEntries(initial.fields.map((field) => [field.key, field.default])), signal_model: signalDefaults(signalModels[0]) },
     maps: (params) => ({ axis: params.series_dim as number, labels: mapLabels(params.signal_model!) }),
     async run(kdata, params, context) {
       const solver = solvers.find(({ id }) => id === params.reconstruction);
@@ -225,3 +227,4 @@ export const quantitative = (solvers: Algorithm[]) =>
       return new IData(maps.moveaxis(0, axis), header);
     },
   });
+};

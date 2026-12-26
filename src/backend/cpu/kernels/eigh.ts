@@ -18,6 +18,8 @@ const WORK = 14
 const WORK_BYTES = 15
 /** Relative size of an off-diagonal element that counts as zero. */
 const SMALL: f64 = 7.5e-9
+/** Squared norm of a column that counts as zero in a matrix with elements up to one: the inverse of a smaller norm overflows. */
+const NEGLIGIBLE: f64 = 1e-30
 const SWEEPS = 60
 
 // @ts-ignore: decorator
@@ -128,9 +130,10 @@ function tridiagonalize(a: usize, n: i32, v: usize, p: usize, w: usize, tau: usi
     }
     const alphaRe = <f64>load<f32>(v)
     const alphaIm = <f64>load<f32>(v, 4)
+    const zero = rest + alphaIm * alphaIm < NEGLIGIBLE
     let beta = alphaRe
     let reflection = f32x4.splat(0)
-    if (rest != 0 || alphaIm != 0) {
+    if (!zero) {
       beta = -copysign<f64>(sqrt<f64>(alphaRe * alphaRe + alphaIm * alphaIm + rest), alphaRe)
       reflection = vec2(<f32>((beta - alphaRe) / beta), <f32>(-alphaIm / beta))
       const size = (alphaRe - beta) * (alphaRe - beta) + alphaIm * alphaIm
@@ -139,7 +142,7 @@ function tridiagonalize(a: usize, n: i32, v: usize, p: usize, w: usize, tau: usi
     store<f64>(e + (<usize>k << 3), beta)
     set(tau + (<usize>k << 3), reflection)
     set(v, vec2(1, 0))
-    if (rest == 0 && alphaIm == 0) continue
+    if (zero) continue
     // p = tau A v from the rows of the lower triangle
     memory.fill(p, 0, <usize>m << 3)
     for (let i = 0; i < m; i++) {

@@ -37,6 +37,9 @@ test('eigh matches torch, diagonalises and has orthonormal eigenvectors', async 
   const h = ref.eigh_complex
   const [values] = m.eigh(m.where(lowerMask(6), h, 7).mul(1e-18))
   await assertClose(values.mul(1e18), ref.eigh_complex_values, 1e-5, 1e-5)
+  // elements whose squares or inverses leave the range of float32
+  const [, vectors] = m.eigh(m.tensor([[1, 1e-39, 1e-30], [1e-39, 1e-39, 1e-39], [1e-30, 1e-39, 1e-39]]))
+  await assertOrthonormal(vectors)
 })
 
 test('eigh of large matrices rotates pairs in parallel', async () => {
