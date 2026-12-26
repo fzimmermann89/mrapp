@@ -84,6 +84,10 @@ test('direct and iterative SENSE reconstructions match the Python package', asyn
   await assertImage(sub((await coils.forward(kdata)).data), ref.direct_coils, 1e-3)
   await assertImage(sub((await coils.directReconstruction(kdata, { csm: new CsmData(direct.csmOp!.csm, new IHeader({ resolution: new SpatialDimension(1, 1, 1) })), noise })).data), ref.direct, 1e-3)
 
+  // given maps are prewhitened as the data are
+  const given = birdcage2d(4, kdata.header.reconMatrix)
+  const white = await RegularizedIterativeSENSEReconstruction.create({ kdata, noise, csm: new m.operators.SensitivityOp(given) })
+  await assertClose(white.csmOp!.csm, m.algorithms.prewhitenTensor(given, noise))
   const sense = await RegularizedIterativeSENSEReconstruction.create({ kdata, nIterations: 6 })
   const regularized = await RegularizedIterativeSENSEReconstruction.create({ kdata, noise, nIterations: 6, regularizationWeight: 0.5, regularizationData: 0.2 })
   // two reconstructions that run at the same time do not free each other's tensors

@@ -1,4 +1,3 @@
-import { CsmData } from '../../data/CsmData.ts'
 import { IData } from '../../data/IData.ts'
 import type { KData } from '../../data/KData.ts'
 import { CasoratiOp } from '../../operators/CasoratiOp.ts'
@@ -6,7 +5,6 @@ import { L2NormSquared } from '../../operators/functionals/L2NormSquared.ts'
 import { NuclearNorm } from '../../operators/functionals/NuclearNorm.ts'
 import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { PatchOp } from '../../operators/PatchOp.ts'
-import { SensitivityOp } from '../../operators/SensitivityOp.ts'
 import { ZeroPadOp } from '../../operators/ZeroPadOp.ts'
 import { tidyAsync } from '../../tensor/index.ts'
 import type { Shape } from '../../tensor/index.ts'
@@ -14,7 +12,7 @@ import { normalizeIndex } from '../../utils/reshape.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 import type { PDHGStatus } from '../optimizers/pdhg.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
-import { prewhitenKspace, prewhitenTensor } from '../prewhitenKspace.ts'
+import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
@@ -110,13 +108,6 @@ export class LowRankReconstruction extends DirectReconstruction<LowRankReconstru
     this.maxIterations = maxIterations
     this.tolerance = tolerance
     this.callback = callback
-  }
-
-  /** Set up the operators and prewhiten explicit sensitivity maps with the noise. */
-  protected override async setup(options: LowRankReconstructionOptions): Promise<void> {
-    await super.setup(options)
-    const explicit = options.csm instanceof CsmData || options.csm instanceof SensitivityOp
-    if (options.noise !== undefined && explicit) this.csmOp = new SensitivityOp(prewhitenTensor(this.csmOp!.csm, options.noise))
   }
 
   /**

@@ -105,8 +105,9 @@ export abstract class Reconstruction {
    * Fourier operator `F` and the density compensation operator `W`.
    *
    * @param kdata - K-space data.
-   * @param options.csm - Coil sensitivity maps used for the coil combination. `null` (default) uses `csmOp`. `false`
-   *   performs no coil combination and returns the images of each coil.
+   * @param options.csm - Coil sensitivity maps used for the coil combination, for prewhitened data in the
+   *   prewhitened coil basis. `null` (default) uses `csmOp`. `false` performs no coil combination and returns the
+   *   images of each coil.
    * @param options.noise - Noise measurement for prewhitening. `null` (default) uses the noise of the
    *   reconstruction. `false` performs no prewhitening.
    * @returns The image data, with a header created from the header of `kdata`.

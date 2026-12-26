@@ -9,7 +9,6 @@ import { SensitivityOp } from '../../operators/SensitivityOp.ts'
 import { Generator, cat, sizeOf, stack, tensor, tidy, tidyAsync, zeros } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { gaussianFilter } from '../../utils/filters.ts'
-import { vectorNorm } from '../../utils/vectorNorm.ts'
 import { adam } from '../optimizers/adam.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
 import { prewhitenKspace } from '../prewhitenKspace.ts'
@@ -146,7 +145,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
     const weights = tidy(() => {
       const dims = shape.map((_, k) => k - ndim)
       const smooth = gaussianFilter(magnitude, 1.0, dims, { padMode: 'replicate' })
-      const edges = vectorNorm(stack(dims.map((dim) => gradient(smooth, dim))), 0)
+      const edges = stack(dims.map((dim) => gradient(smooth, dim))).norm(0)
       const normalize = (x: Tensor): Tensor => x.div(x.abs().sum([-3, -2, -1], true).clamp(1e-12))
       return normalize(edges).mul(0.7).add(normalize(smooth).mul(0.3)).add(1e-12)
     })
@@ -201,7 +200,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
       })
       const initial = own(await this.directReconstruction(kdata, { noise: false })).data
       const [rss, scale] = own(() => {
-        const rss = vectorNorm(initial, -4)
+        const rss = initial.norm(-4)
         const scale = rss.square().mean([-3, -2, -1], true).sqrt().clamp(1.1920929e-7)
         return [rss.div(scale), scale]
       })

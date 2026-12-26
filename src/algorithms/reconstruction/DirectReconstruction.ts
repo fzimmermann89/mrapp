@@ -9,6 +9,7 @@ import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { SensitivityOp } from '../../operators/SensitivityOp.ts'
 import { where, zeros } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
+import { prewhitenTensor } from '../prewhitenKspace.ts'
 import { csmWalsh, Reconstruction } from './Reconstruction.ts'
 import type { CsmCalculation, DcfMethod } from './Reconstruction.ts'
 
@@ -28,7 +29,10 @@ export interface DirectReconstructionOptions {
    * needs `kdata`. See `CsmData` for examples, e.g. `CsmData.fromIDataInati`. By default Walsh's method.
    */
   csm?: CsmCalculation | CsmData | SensitivityOp | null
-  /** Noise used for prewhitening. By default no prewhitening is performed. */
+  /**
+   * Noise used for prewhitening of the data and of given sensitivity maps, which are in the coil basis of the data.
+   * By default no prewhitening is performed.
+   */
   noise?: KNoise
   /**
    * Density compensation. With `'voronoi'` or `'pipe'` it is calculated from the trajectory of `kdata` with that
@@ -86,10 +90,11 @@ export class DirectReconstruction<O extends DirectReconstructionOptions = Direct
       if (kdata !== undefined) await this.recalculateDcf(kdata)
     }
     this.noise = noise ?? null
-    if (csm === null || csm instanceof SensitivityOp) {
-      this.csmOp = csm
-    } else if (csm instanceof CsmData) {
-      this.csmOp = csm.asOperator()
+    if (csm === null) {
+      this.csmOp = null
+    } else if (csm instanceof CsmData || csm instanceof SensitivityOp) {
+      const maps = csm instanceof CsmData ? csm.data : csm.csm
+      this.csmOp = new SensitivityOp(this.noise === null ? maps : prewhitenTensor(maps, this.noise))
     } else {
       if (kdata === undefined) throw new Error('kdata needs to be defined to calculate the sensitivity maps.')
       await this.recalculateCsm(kdata, csm ?? csmWalsh)

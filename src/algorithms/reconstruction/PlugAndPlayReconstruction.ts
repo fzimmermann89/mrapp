@@ -1,32 +1,23 @@
-import { CsmData } from '../../data/CsmData.ts'
 import { IData } from '../../data/IData.ts'
 import type { KData } from '../../data/KData.ts'
 import { IdentityOp } from '../../operators/LinearOperator.ts'
 import type { LinearOperator } from '../../operators/LinearOperator.ts'
-import { SensitivityOp } from '../../operators/SensitivityOp.ts'
 import { tidyAsync } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { admmL2 } from '../optimizers/admm.ts'
 import type { ADMML2Status } from '../optimizers/admm.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
-import { prewhitenKspace, prewhitenTensor } from '../prewhitenKspace.ts'
+import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
 
 /**
- * What the reconstructions with a network share: explicit sensitivity maps are given in the original coil basis
- * and are prewhitened with `noise`, and the iteration starts from the adjoint reconstruction.
+ * What the reconstructions with a network share: the iteration starts from the adjoint reconstruction.
  */
 export abstract class NetworkReconstruction<O extends DirectReconstructionOptions> extends DirectReconstruction<O> {
   /** The default density compensation of the iterative reconstructions is Pipe's method. */
   override dcfMethod: DcfMethod = 'pipe'
-  /** Set up the operators and prewhiten explicit sensitivity maps with the noise. */
-  protected override async setup(options: O): Promise<void> {
-    await super.setup(options)
-    const explicit = options.csm instanceof CsmData || options.csm instanceof SensitivityOp
-    if (options.noise !== undefined && explicit) this.csmOp = new SensitivityOp(prewhitenTensor(this.csmOp!.csm, options.noise))
-  }
 
   /**
    * What an iteration starts from.
