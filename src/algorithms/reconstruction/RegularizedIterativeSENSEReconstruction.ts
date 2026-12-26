@@ -80,19 +80,19 @@ export class RegularizedIterativeSENSEReconstruction extends DirectReconstructio
       const regularized = !(await item(() => this.regularizationWeight.eq(0).all()))
       const [operator, rightHandSide, initialValue] = own(() =>
         tidy(() => {
-            if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-            let acquisitionModel = this.fourierOp
-            if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
-            let operator = acquisitionModel.gram
-            let rightHandSide = acquisitionModel.adjoint(kdata.data)
-            if (regularized) {
-              operator = operator.add(this.regularizationOp.gram.rmul(this.regularizationWeight))
-              if (this.regularizationData !== null) {
-                const prior = this.regularizationOp.adjoint(this.regularizationData)
-                rightHandSide = rightHandSide.add(prior.mul(this.regularizationWeight))
-              }
+          if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
+          let acquisitionModel = this.fourierOp
+          if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
+          let operator = acquisitionModel.gram
+          let rightHandSide = acquisitionModel.adjoint(kdata.data)
+          if (regularized) {
+            operator = operator.add(this.regularizationOp.gram.rmul(this.regularizationWeight))
+            if (this.regularizationData !== null) {
+              const prior = this.regularizationOp.adjoint(this.regularizationData)
+              rightHandSide = rightHandSide.add(prior.mul(this.regularizationWeight))
             }
-            return [operator, rightHandSide, this.iterativeInitialValue(acquisitionModel, kdata.data, rightHandSide)]
+          }
+          return [operator, rightHandSide, this.iterativeInitialValue(acquisitionModel, kdata.data, rightHandSide)]
         }),
       )
       const image = await cg(operator, rightHandSide, { initialValue, maxIterations: this.nIterations, tolerance: 0 })

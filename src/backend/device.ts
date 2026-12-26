@@ -27,8 +27,13 @@ const idle = new Set<GPUBuffer>()
 let current = new WeakSet<GPUBuffer>()
 /** Bytes of the buffers in the pool. */
 let pooledBytes = 0
-/** Bytes that the pool may hold, see `CpuOptions.poolLimit`. */
+/**
+ * Bytes that the pool may hold, see `CpuOptions.poolLimit`. It grows by each buffer that is created again after it left
+ * the pool: the device frees the old one with a delay, so the iterations of a large problem would run out of memory.
+ */
 let poolLimit = 1 << 30
+/** Number of buffers of each size that left the pool and were not created again. */
+const evicted = new Map<number, number>()
 /** Message of the first uncaptured error of the device, which the next `download` throws. */
 let failure: string | undefined
 /** Command encoder of the queued kernels, if there are any. */
@@ -163,7 +168,7 @@ export function destroy(): void {
   idle.clear()
   current = new WeakSet()
   staging.clear()
-  for (const cache of [pipelines, layouts, metaGroups, bound, shared]) cache.clear()
+  for (const cache of [evicted, pipelines, layouts, metaGroups, bound, shared]) cache.clear()
   sources.length = 0
   metaBuffer?.destroy()
   metaBuffer = undefined
@@ -233,6 +238,10 @@ export function flush(): void {
 function create(size: number): GPUBuffer {
   counters.allocatedBytes += size
   counters.peakBytes = Math.max(counters.peakBytes, counters.allocatedBytes)
+  if (evicted.get(size)) {
+    evicted.set(size, evicted.get(size)! - 1)
+    poolLimit += size
+  }
   const buffer = getDevice().createBuffer({ size, usage: USAGE })
   current.add(buffer)
   return buffer
@@ -295,6 +304,7 @@ export function release(buffer: Buffer): void {
     idle.delete(oldest)
     pooledBytes -= oldest.size
     counters.allocatedBytes -= oldest.size
+    evicted.set(oldest.size, (evicted.get(oldest.size) ?? 0) + 1)
     unbind(oldest)
     doomed.push(oldest)
     doomedBytes += oldest.size
