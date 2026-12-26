@@ -19,7 +19,7 @@ function checkBatch(batch: number[], dims: number[]) {
 /** The displayed component along the coil dimension `axis`. Coils are only combined for the magnitude, as RSS has no phase. */
 function displayValues(data: Tensor, axis: number, { component, coil }: Display): Tensor {
   if (coil === undefined) {
-    if (component === "magnitude") return mr2.utils.vectorNorm(data, axis);
+    if (component === "magnitude") return data.norm(axis);
     if (data.shape.at(axis) !== 1) throw new Error("Select a coil to view complex components");
     coil = 0;
   }

@@ -1,4 +1,4 @@
-import { Activity, type ReactNode } from "react";
+import { Activity, useState, type ReactNode } from "react";
 import { Download, ChevronDown, Loader2, AlertCircle } from "lucide-react";
 import { zipSync } from "fflate";
 import { call } from "@/api/client";
@@ -105,6 +105,12 @@ async function saveDicom(name: string) {
 
 export function ResultView({ algorithms, engine, input, hasFile, reconstruction, progress, raw, onRaw, onCancel }: Props) {
   const { name, params, status, result, error } = reconstruction;
+  const [exportError, setExportError] = useState("");
+  const save = (write: (name: string) => Promise<void>) => {
+    setExportError("");
+    // the user may close the dialog that asks for the folder
+    write(name).catch((reason: Error) => setExportError(reason.name === "AbortError" ? "" : reason.message));
+  };
   const measurement = input && "id" in input ? input : undefined;
   const showRaw = raw && !!measurement;
   const showImage = !showRaw && !!result;
@@ -167,6 +173,11 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
         <span className="job-device shrink-0" title="What the worker runs on. The device setting takes effect with the next reconstruction.">
           {engine ?? "Starting…"}
         </span>
+        {exportError && (
+          <span role="alert" className="max-w-48 truncate text-[var(--color-destructive)]" title={exportError}>
+            Export failed: {exportError}
+          </span>
+        )}
         {result && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -181,11 +192,11 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[100px]">
-              <DropdownMenuItem className="text-xs" onSelect={() => downloadDicom(name)}>
+              <DropdownMenuItem className="text-xs" onSelect={() => save(downloadDicom)}>
                 DICOM (zip)
               </DropdownMenuItem>
               {pickDirectory && (
-                <DropdownMenuItem className="text-xs" onSelect={() => saveDicom(name)}>
+                <DropdownMenuItem className="text-xs" onSelect={() => save(saveDicom)}>
                   DICOM (folder)
                 </DropdownMenuItem>
               )}

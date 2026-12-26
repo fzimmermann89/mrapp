@@ -95,7 +95,9 @@ function Workspace({ engine: first }: { engine: Engine }) {
   const restart = (backend: Backend) => setWorker({ backend, count: worker.count + 1 });
   const cancel = () => restart(worker.backend);
   // the device setting takes effect with the next reconstruction, so that the result stays until then
-  const stale = device !== worker.backend;
+  const failed = reconstruction.error ?? (input && "error" in input ? input.error : "");
+  // a GPU that failed may be lost for the worker, so the next reconstruction starts another one
+  const stale = device !== worker.backend || failed.startsWith("The GPU failed");
   useEffect(() => {
     if (queued === worker.count && input && "id" in input) void run();
   });

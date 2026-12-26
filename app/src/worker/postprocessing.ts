@@ -60,7 +60,7 @@ async function clahe(data: Tensor, tileSize: number, clipLimit: number): Promise
   const tile = Math.min(tileSize, h, w);
   const [rows, cols] = [Math.ceil(h / tile), Math.ceil(w / tile)];
   const bins = 256;
-  const magnitude = mr2.tidy(() => mr2.utils.vectorNorm(data, -4, true));
+  const magnitude = mr2.tidy(() => data.norm(-4, true));
   const count = magnitude.size / (h * w);
   const normalized = mr2.tidy(() => {
     const planes = magnitude.reshape([count, h, w]);

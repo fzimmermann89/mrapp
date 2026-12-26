@@ -163,8 +163,8 @@ async function matchSignals(signals: Tensor, times: number[], params: Settings):
   return mr2.tidy(() => {
     const batch = magnitude ? signals.flatten(1).abs() : signals.flatten(1);
     const [amplitude, ...fitted] = matcher.forward(batch);
-    const norm = mr2.utils.vectorNorm(batch, 0);
-    const residual = mr2.utils.vectorNorm(batch.sub(simulate(amplitude, ...fitted)), 0).div(norm.clamp(1e-38));
+    const norm = batch.norm(0);
+    const residual = batch.sub(simulate(amplitude, ...fitted)).norm(0).div(norm.clamp(1e-38));
     const values = mr2.stack([...fitted.map((value) => value.real()), amplitude.abs(), residual]);
     return mr2.where(norm.eq(0), 0, values).reshape([grids.length + 2, ...signals.shape.slice(1)]);
   });
@@ -218,7 +218,7 @@ export const quantitative = (solvers: Algorithm[]) =>
       const rotation = image.header.orientation.asMatrix();
       if (rotation.rank >= 2 - dim && (await varies(rotation, dim - 2, 1e-4))) throw new Error("Series frames have different image orientations");
       context.progress("Matching dictionary");
-      const signals = complexFit ? image.data.expand(image.shape) : mr2.utils.vectorNorm(image.data.expand(image.shape), -4, true);
+      const signals = complexFit ? image.data.expand(image.shape) : image.data.expand(image.shape).norm(-4, true);
       const maps = await matchSignals(signals.moveaxis(axis, 0), times, params);
       const header = image.index(...index).header;
       header.te = header.ti = [];

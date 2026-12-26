@@ -91,6 +91,8 @@ export function ReconstructionForm({ algorithms, file, onFile, ready, running, o
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          // a measurement that arrives later would replace the one that is reconstructed
+          download?.abort();
           onSubmit();
         }}
         className="space-y-3"

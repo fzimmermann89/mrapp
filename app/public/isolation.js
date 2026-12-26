@@ -4,6 +4,12 @@
 // app starts without a connection. The networks of the denoiser have a cache of their own.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+/** Keep a copy of a response. The page of a new deployment drops the copies of the last one, whose files have other names. */
+async function keep(request, response) {
+  const last = request.mode === "navigate" && (await caches.match(request));
+  if (last && last.headers.get("ETag") !== response.headers.get("ETag")) await caches.delete("mrapp");
+  await (await caches.open("mrapp")).put(request, response);
+}
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   // such requests of other origins cannot be fetched from here
@@ -19,7 +25,7 @@ self.addEventListener("fetch", (event) => {
         const isolated = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
         if (!kept || response.status !== 200) return isolated;
         const copy = isolated.clone();
-        event.waitUntil(caches.open("mrapp").then((cache) => cache.put(request, copy)));
+        event.waitUntil(keep(request, copy));
         return isolated;
       },
       async (error) => (kept && (await caches.match(request))) || Promise.reject(error),

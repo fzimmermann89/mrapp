@@ -4,6 +4,8 @@
  * isolation. Where the headers are sent, or the service worker cannot be had, nothing happens.
  */
 export async function isolate(): Promise<void> {
+  // the next page without isolation, e.g. after a reload that bypasses the service worker, reloads again
+  if (crossOriginIsolated) sessionStorage.removeItem("isolation");
   if (crossOriginIsolated || !navigator.serviceWorker) return;
   try {
     await navigator.serviceWorker.register(new URL("isolation.js", document.baseURI));
