@@ -2,7 +2,7 @@ import { IData } from '../../data/IData.ts'
 import type { KData } from '../../data/KData.ts'
 import { IdentityOp } from '../../operators/LinearOperator.ts'
 import type { LinearOperator } from '../../operators/LinearOperator.ts'
-import { Tensor, item, tensor, tidyAsync } from '../../tensor/index.ts'
+import { Tensor, item, tensor, tidy, tidyAsync } from '../../tensor/index.ts'
 import { cg } from '../optimizers/cg.ts'
 import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
@@ -78,21 +78,23 @@ export class RegularizedIterativeSENSEReconstruction extends DirectReconstructio
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       const regularized = !(await item(() => this.regularizationWeight.eq(0).all()))
-      const [operator, rightHandSide, initialValue] = own(() => {
-        if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-        let acquisitionModel = this.fourierOp
-        if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
-        let operator = acquisitionModel.gram
-        let rightHandSide = acquisitionModel.adjoint(kdata.data)
-        if (regularized) {
-          operator = operator.add(this.regularizationOp.gram.rmul(this.regularizationWeight))
-          if (this.regularizationData !== null) {
-            const prior = this.regularizationOp.adjoint(this.regularizationData)
-            rightHandSide = rightHandSide.add(prior.mul(this.regularizationWeight))
-          }
-        }
-        return [operator, rightHandSide, this.iterativeInitialValue(acquisitionModel, kdata.data, rightHandSide)]
-      })
+      const [operator, rightHandSide, initialValue] = own(() =>
+        tidy(() => {
+            if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
+            let acquisitionModel = this.fourierOp
+            if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
+            let operator = acquisitionModel.gram
+            let rightHandSide = acquisitionModel.adjoint(kdata.data)
+            if (regularized) {
+              operator = operator.add(this.regularizationOp.gram.rmul(this.regularizationWeight))
+              if (this.regularizationData !== null) {
+                const prior = this.regularizationOp.adjoint(this.regularizationData)
+                rightHandSide = rightHandSide.add(prior.mul(this.regularizationWeight))
+              }
+            }
+            return [operator, rightHandSide, this.iterativeInitialValue(acquisitionModel, kdata.data, rightHandSide)]
+        }),
+      )
       const image = await cg(operator, rightHandSide, { initialValue, maxIterations: this.nIterations, tolerance: 0 })
       return IData.fromTensorAndKHeader(image, kdata.header)
     })
