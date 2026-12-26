@@ -5,10 +5,21 @@ import { GYROMAGNETIC_RATIO_PROTON } from './unitConversion.ts'
 
 /** Base class for slice profiles. */
 export abstract class SliceProfileBase {
-  /** Relative intensity of the profile at the positions `x`, relative to the nominal center of the profile. */
+  /**
+   * Evaluate the slice profile at positions.
+   *
+   * @param x - Positions relative to the nominal center of the profile, in the unit of the widths of the profile.
+   * @returns Relative intensity of the profile at the positions, of the shape of `x`.
+   */
   abstract forward(x: Tensor): Tensor
 
-  /** Sample random positions of shape `size` with the profile as probability density. */
+  /**
+   * Sample random positions with the profile as probability density function.
+   *
+   * @param _size - Shape of the positions to sample.
+   * @returns Sampled positions.
+   * @throws Always, unless a profile overrides it: none of the profiles here does.
+   */
   randomSample(_size: readonly number[]): Tensor {
     throw new Error('Not implemented')
   }
@@ -16,16 +27,33 @@ export abstract class SliceProfileBase {
 
 /** Base class for slice-selective RF pulse templates. */
 export abstract class SliceRFPulseBase {
-  /** Discrete RF waveform in Tesla for a flip angle in rad, with `duration` and the sampling time `dt` in s. */
+  /**
+   * Create a discrete RF waveform in Tesla.
+   *
+   * The waveform has `round(duration / dt)` samples and is scaled such that its time integral gives the flip angle on
+   * resonance, `flipAngle = 2 pi gamma sum(rf) dt` with the gyromagnetic ratio `gamma` of the proton.
+   *
+   * @param flipAngle - Flip angle in rad.
+   * @param duration - Duration of the pulse in s.
+   * @param dt - Sampling time in s.
+   * @returns Real waveform of shape `(samples)`.
+   */
   abstract forward(flipAngle: Tensor | number, duration: number, dt: number): Tensor
 
-  /** The discrete RF waveform and its phase in rad. */
+  /**
+   * Create a discrete RF waveform in Tesla and its phase in rad. The phase of the templates is zero.
+   *
+   * @param flipAngle - Flip angle in rad.
+   * @param duration - Duration of the pulse in s.
+   * @param dt - Sampling time in s.
+   */
   rfAndPhase(flipAngle: Tensor | number, duration: number, dt: number): [rf: Tensor, phase: Tensor] {
     const rf = this.forward(flipAngle, duration, dt)
     return [rf, zerosLike(rf)]
   }
 }
 
+/** Number of samples of a pulse, `duration / dt` rounded half to even as Python rounds. */
 function nSamples(duration: number, dt: number): number {
   if (duration <= 0 || dt <= 0) throw new Error('duration and dt must be positive.')
   // Python rounds half to even
@@ -35,18 +63,27 @@ function nSamples(duration: number, dt: number): number {
   return samples
 }
 
+/** Scale a waveform such that `2 pi gamma sum(waveform) dt` is the flip angle in rad. */
 const scaleWaveformToFlipAngle = (waveform: Tensor, flipAngle: Tensor | number, dt: number): Tensor =>
   waveform.mul(tensor(flipAngle).div(waveform.sum().mul(2 * Math.PI * GYROMAGNETIC_RATIO_PROTON * dt)))
 
-/** Gaussian RF pulse template. `fwhmFraction` is the FWHM of the Gaussian relative to the pulse duration. */
+/**
+ * Gaussian RF pulse template: samples of `exp(-t^2 / (2 sigma^2))` for `t` from -0.5 to 0.5 of the duration, with
+ * `sigma = fwhmFraction / (2 sqrt(2 log 2))`.
+ */
 export class GaussianRFPulse extends SliceRFPulseBase {
+  /** RF Gaussian FWHM relative to the pulse duration. */
   readonly fwhmFraction: Tensor | number
 
+  /**
+   * @param fwhmFraction - RF Gaussian FWHM relative to the pulse duration.
+   */
   constructor(fwhmFraction: Tensor | number = 0.35) {
     super()
     this.fwhmFraction = fwhmFraction
   }
 
+  /** Create a Gaussian RF waveform in Tesla, see `SliceRFPulseBase.forward`. */
   forward(flipAngle: Tensor | number, duration: number, dt: number): Tensor {
     const time = linspace(-0.5, 0.5, nSamples(duration, dt))
     const sigma = tensor(this.fwhmFraction).div(2 * Math.sqrt(2 * Math.log(2)))
@@ -54,17 +91,27 @@ export class GaussianRFPulse extends SliceRFPulseBase {
   }
 }
 
-/** Apodized sinc RF pulse template with a time-bandwidth product and a raised-cosine apodization in [0, 1]. */
+/**
+ * Apodized sinc RF pulse template: samples of `sinc(timeBandwidth t) (1 - apodization + apodization cos(2 pi t))` for
+ * `t` from -0.5 to 0.5 of the duration.
+ */
 export class SincRFPulse extends SliceRFPulseBase {
+  /** Time-bandwidth product of the sinc pulse. */
   readonly timeBandwidth: Tensor | number
+  /** Raised-cosine apodization in `[0, 1]`: 0 is no window, 0.5 a Hann window. */
   readonly apodization: Tensor | number
 
+  /**
+   * @param timeBandwidth - Time-bandwidth product of the sinc pulse.
+   * @param apodization - Raised-cosine apodization in `[0, 1]`.
+   */
   constructor(timeBandwidth: Tensor | number = 4.0, apodization: Tensor | number = 0.5) {
     super()
     this.timeBandwidth = timeBandwidth
     this.apodization = apodization
   }
 
+  /** Create an apodized sinc RF waveform in Tesla, see `SliceRFPulseBase.forward`. */
   forward(flipAngle: Tensor | number, duration: number, dt: number): Tensor {
     const time = linspace(-0.5, 0.5, nSamples(duration, dt))
     const apodization = tensor(this.apodization)
@@ -73,34 +120,48 @@ export class SincRFPulse extends SliceRFPulseBase {
   }
 }
 
-/** Gaussian slice profile with the full width at half maximum `fwhm`. */
+/** Gaussian slice profile `exp(-x^2 / (0.36 fwhm^2))`, where `0.36` approximates `1 / (4 log 2)`. */
 export class SliceGaussian extends SliceProfileBase {
+  /** Full width at half maximum of the Gaussian. */
   readonly fwhm: Tensor | number
 
+  /**
+   * @param fwhm - Full width at half maximum of the Gaussian.
+   */
   constructor(fwhm: Tensor | number) {
     super()
     this.fwhm = fwhm
   }
 
+  /** Evaluate the Gaussian slice profile at the positions `x`. */
   forward(x: Tensor): Tensor {
     return x.square().neg().div(tensor(this.fwhm).square().mul(0.36)).exp()
   }
 }
 
 /**
- * Rectangular slice profile with smoothed flanks: a rectangular profile of width `fwhmRect` convolved with a
- * Gaussian of width `fwhmGauss`. A width of zero disables the rectangle or the smoothing.
+ * Rectangular slice profile with smoothed flanks.
+ *
+ * Implemented as a convolution of a rectangular profile of width `fwhmRect` with a Gaussian of width `fwhmGauss`,
+ * normalised to one at the center. A width of zero disables the rectangle or the smoothing.
  */
 export class SliceSmoothedRectangular extends SliceProfileBase {
+  /** Full width at half maximum of the rectangular profile. */
   readonly fwhmRect: number
+  /** Full width at half maximum of the Gaussian profile. */
   readonly fwhmGauss: number
 
+  /**
+   * @param fwhmRect - Full width at half maximum of the rectangular profile. Zero gives a Gaussian profile.
+   * @param fwhmGauss - Full width at half maximum of the Gaussian profile. Zero disables the smoothing.
+   */
   constructor(fwhmRect: number, fwhmGauss: number) {
     super()
     this.fwhmRect = fwhmRect
     this.fwhmGauss = fwhmGauss
   }
 
+  /** Evaluate the smoothed rectangular slice profile at the positions `x`. Throws if both widths are zero. */
   forward(x: Tensor): Tensor {
     const scaled = x.mul(2 / this.fwhmRect)
     if (this.fwhmGauss > 0 && this.fwhmRect > 0) {
@@ -114,11 +175,21 @@ export class SliceSmoothedRectangular extends SliceProfileBase {
   }
 }
 
-/** Slice profile that interpolates the measured intensities `values` at `positions` and is zero outside. */
+/**
+ * Slice profile based on linear interpolation of a measured profile. It is zero outside of the measured positions and
+ * does not support gradients with respect to the position.
+ */
 export class SliceInterpolate extends SliceProfileBase {
+  /** Positions of the measured profile in increasing order. */
   private readonly xs: Tensor
+  /** Intensity at each of `xs`. */
   private readonly weights: Tensor
 
+  /**
+   * @param positions - Positions of the measured profile, in any order.
+   * @param values - Intensities of the measured profile.
+   * @throws If there are fewer than two samples, a different number of positions and values, or repeated positions.
+   */
   constructor(positions: readonly number[] | Float32Array, values: readonly number[] | Float32Array) {
     super()
     if (positions.length !== values.length) throw new Error('positions and values must have the same shape.')
@@ -129,6 +200,7 @@ export class SliceInterpolate extends SliceProfileBase {
     this.weights = tensor(Float32Array.from(sorter, (k) => values[k]))
   }
 
+  /** Evaluate the interpolated slice profile at the positions `x`. Throws if `x` requires gradients. */
   forward(x: Tensor): Tensor {
     if (x.requiresGrad) throw new Error('Interpolated profile does not support gradients.')
     return interp(x, this.xs, this.weights, { left: 0, right: 0 })

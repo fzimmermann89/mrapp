@@ -3,6 +3,7 @@ import { record } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
 import { normalizeIndices } from './reshape.ts'
 
+/** Options of `slidingWindow` and `slidingWindowAdjoint`. Single numbers hold for all of `dims`. */
 export interface SlidingWindowOptions {
   /** Dimensions the window slides over, by default all. */
   dims?: number | readonly number[]
@@ -12,6 +13,7 @@ export interface SlidingWindowOptions {
   dilation?: number | readonly number[]
 }
 
+/** The parameters of sliding windows with one entry per dimension the window slides over. */
 interface Windows {
   dims: number[]
   windowShape: number[]
@@ -19,6 +21,7 @@ interface Windows {
   dilation: number[]
 }
 
+/** Dimensions, window shape, stride and dilation as lists of the same length, checked to be positive. */
 function normalize(rank: number, windowShape: number | readonly number[], options: SlidingWindowOptions): Windows {
   const dims = options.dims === undefined ? Array.from({ length: rank }, (_, d) => d) : normalizeIndices(rank, options.dims)
   const each = (value: number | readonly number[]): number[] => (typeof value === 'number' ? dims.map(() => value) : [...value])
@@ -37,9 +40,15 @@ function normalize(rank: number, windowShape: number | readonly number[], option
 /**
  * Sliding window view of a tensor.
  *
- * Dimensions counting the windows are added at the front, and the dimensions the window slides over are
- * replaced by window dimensions: an input `(d0, d1, d2, d3, d4)` with `dims = [1, 3]` and
- * `windowShape = [k1, k3]` gives `(windows1, windows3, d0, k1, d2, k3, d4)`.
+ * Dimensions counting the windows are added at the front, and the dimensions the window slides over are replaced by
+ * window dimensions: an input `(d0, d1, d2, d3, d4)` with `dims = [1, 3]` and `windowShape = [k1, k3]` gives
+ * `(windows1, windows3, d0, k1, d2, k3, d4)`. Differentiable; the adjoint is `slidingWindowAdjoint`.
+ *
+ * @param x - Tensor to create sliding windows from.
+ * @param windowShape - Size of the window along each of `options.dims`, or one size for all.
+ * @param options - Dimensions, stride and dilation, see `SlidingWindowOptions`.
+ * @returns A view of `x`, without a copy.
+ * @throws If a parameter is not positive, the lengths do not match or a dimension is smaller than the window.
  */
 export function slidingWindow(x: Tensor, windowShape: number | readonly number[], options: SlidingWindowOptions = {}): Tensor {
   const { dims, windowShape: window, stride, dilation } = normalize(x.rank, windowShape, options)
@@ -60,8 +69,15 @@ export function slidingWindow(x: Tensor, windowShape: number | readonly number[]
 }
 
 /**
- * Adjoint of `slidingWindow`: sum windows of shape `(*windows, ..., *windowShape, ...)` into a tensor with the
- * sizes `size` along `dims`. Elements that several windows cover are summed.
+ * Adjoint of `slidingWindow`: sum windows of shape `(*windows, ..., *windowShape, ...)` into a tensor with the sizes
+ * `size` along `dims`. Elements that several windows cover are summed.
+ *
+ * @param windows - Tensor of the shape of a result of `slidingWindow`.
+ * @param size - Sizes of the result along the dimensions the window slides over.
+ * @param windowShape - The window shape that was given to `slidingWindow`.
+ * @param options - The options that were given to `slidingWindow`.
+ * @returns A tensor of the shape of the input of `slidingWindow`.
+ * @throws If the number of windows does not fit `size`.
  */
 export function slidingWindowAdjoint(
   windows: Tensor,

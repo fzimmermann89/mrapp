@@ -4,7 +4,9 @@ import type { Index, Shape, Slice } from '../tensor/index.ts'
 
 /** A boolean mask on the host with the given shape, see `hostMask`. */
 export interface BoolMask {
+  /** The values in C order. Non-zero values select. */
   mask: ArrayLike<number | boolean>
+  /** Shape of the mask. It covers as many dimensions of the indexed shape as it has entries. */
   shape: Shape
 }
 
@@ -17,10 +19,19 @@ export type IndexerSpec = Index | Int32Array | Tensor | BoolMask
 
 /** Objects that can be indexed with an `Indexer`. */
 export interface HasIndex {
+  /** A new object of the same kind with the index applied to its fields. */
   indexWith(indexer: Indexer): this
 }
 
-/** Read a boolean tensor back so that it can be used as a mask in an index. */
+/**
+ * Read a boolean tensor back so that it can be used as a mask in an index.
+ *
+ * Masks select a number of elements that depends on their values, which have to be known on the host to give the result
+ * a shape. This replaces indexing with a boolean tensor in the Python package.
+ *
+ * @param mask - Boolean tensor, or any tensor whose non-zero elements select.
+ * @returns The mask on the host.
+ */
 export async function hostMask(mask: Tensor): Promise<BoolMask> {
   return { mask: await mask.cast('int32').data(), shape: mask.shape }
 }
@@ -31,8 +42,11 @@ interface Positions {
   shape: Shape
 }
 
+/** Whether an index is a slice. */
 const isSlice = (spec: IndexerSpec): spec is Slice => Array.isArray(spec)
+/** Whether an index is a boolean mask. */
 const isMask = (spec: IndexerSpec): spec is BoolMask => typeof spec === 'object' && spec !== null && 'mask' in spec
+/** Whether an entry of the fancy index holds positions. */
 const isPositions = (spec: unknown): spec is Positions => typeof spec === 'object' && spec !== null && 'values' in spec
 
 /** Positions of the non-zero elements of a mask, one array per dimension. */
@@ -46,34 +60,46 @@ function nonzero({ mask, shape }: BoolMask): Int32Array[] {
 }
 
 /**
- * Indexing with broadcasting.
+ * Custom indexing with broadcasting.
  *
- * An indexer is created from the broadcast shape of a container and an index. Applied to a tensor, it first
- * broadcasts the tensor to that shape and then indexes it. Dimensions that were only broadcast are singletons
- * in the result, so applying one indexer to fields with different singleton dimensions gives results that
- * broadcast to the shape a full tensor would have after indexing.
+ * This class is used to index tensors in a way that is consistent with the shape invariants of the data objects. An
+ * indexer is created from the broadcast shape of a container and an index. Applied to a tensor, it first broadcasts the
+ * tensor to that shape and then indexes it. After indexing, remaining broadcasted dimensions are reduced to singleton
+ * dimensions again, so applying one indexer to tensors with different singleton dimensions gives results of different
+ * shapes that all broadcast to the shape a full tensor would have after indexing.
  *
  * Indexing never removes dimensions and adds new ones only at the front:
- * - a slice or `null` behaves as for tensors; negative steps are not supported.
+ * - a slice or `null` behaves as for tensors and returns a view; negative steps are not supported.
  * - an integer `i` behaves like the slice `[i, i + 1]`.
- * - a single `Int32Array` of positions selects these elements along its dimension. An integer tensor with
- *   more dimensions keeps its last dimension there and adds the others at the front.
- * - with several position arrays (of the same shape) elements are picked jointly, as in numpy. The indexed
- *   dimensions become singletons and a new leading dimension enumerates the picked elements.
- * - a boolean mask (`hostMask`) covers as many dimensions as it has. Its singleton dimensions select everything.
- *   A mask with one other dimension acts as positions along it, with more as joint positions.
+ * - a single `Int32Array` of positions selects these elements along its dimension, as if each was used as an integer
+ *   index and the results were concatenated. An integer tensor with more dimensions keeps its last dimension there and
+ *   adds the others at the front.
+ * - with several position arrays (of the same shape) elements are picked jointly, as in numpy: vectorized, not outer
+ *   indexing. The indexed dimensions become singletons and a new leading dimension enumerates the picked elements.
+ * - a boolean mask (`hostMask`) covers as many dimensions as it has. Its singleton dimensions select everything. A mask
+ *   with one other dimension acts as positions along it, with more as joint positions. Only one mask is allowed.
  * - `'new'` adds a dimension and is only allowed at the beginning, `'...'` stands for all dimensions not indexed.
+ *
+ * Where the Python class is called, this one has the method `apply`.
  */
 export class Indexer {
+  /** The broadcast shape that tensors are expanded to before indexing. */
   readonly shape: Shape
   /** Slices and new dimensions, applied first as a view. */
   private readonly normalIndex: Index[]
   /** Integer positions per dimension, `null` for dimensions without. Empty if there are none at all. */
   private readonly fancyIndex: (Positions | null)[]
+  /** Whether elements are picked jointly along several dimensions. */
   private readonly moreThanOneVectorizedIndex: boolean
   /** Number of new leading dimensions. */
   private readonly added: number
 
+  /**
+   * @param broadcastShape - Broadcasted shape of the tensors to index. A tensor is broadcast to this shape first.
+   * @param index - The index to apply, one entry per dimension.
+   * @throws If the index is malformed: too many entries, more than one ellipsis or mask, a new axis after other
+   *   entries, a negative step, positions out of bounds or position arrays of different shapes.
+   */
   constructor(broadcastShape: Shape, index: readonly IndexerSpec[]) {
     let [hasEllipsis, hasBoolean, coveredAxes] = [false, false, 0]
     for (const idx of index) {
@@ -165,7 +191,13 @@ export class Indexer {
     this.added = normalIndex.filter((idx) => idx === 'new').length
   }
 
-  /** Apply the index to a tensor or to an object implementing `indexWith`. */
+  /**
+   * Apply the index to a tensor or to an object implementing `indexWith`.
+   *
+   * @param target - Tensor that broadcasts to `shape`, or an object that applies the indexer to its fields.
+   * @returns The indexed tensor or object.
+   * @throws If the tensor cannot be broadcast to `shape`.
+   */
   apply<T extends Tensor | HasIndex>(target: T): T {
     if (!(target instanceof Tensor)) return (target as HasIndex).indexWith(this) as T
     const tensor: Tensor = target

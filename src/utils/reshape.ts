@@ -3,14 +3,29 @@ import { broadcastShapes, broadcastTensors, cat, full, record, sizeOf } from '..
 import type { Index, Shape, Tensor } from '../tensor/index.ts'
 import { rearrange } from './rearrange.ts'
 
-/** Map a possibly negative index to `[0, ndim)`. */
+/**
+ * Normalize a possibly negative index to `[0, ndim)`.
+ *
+ * @param ndim - Number of dimensions.
+ * @param index - Index to normalize. Negative indices count from the end.
+ * @throws If the index is outside of `[-ndim, ndim)`.
+ */
 export function normalizeIndex(ndim: number, index: number): number {
   if (index >= 0 && index < ndim) return index
   if (index >= -ndim && index < 0) return ndim + index
   throw new Error(`Invalid index ${index} for ${ndim} data dimensions`)
 }
 
-/** Normalize each index to `[0, ndim)`. Repeated indices are an error if `unique` is set. */
+/**
+ * Normalize each index in `indices` to the range `[0, ndim)`.
+ *
+ * @param ndim - Number of dimensions.
+ * @param indices - One or more axis indices; negative indices count from the end. `undefined` means no indices and
+ *   gives an empty list.
+ * @param unique - Whether repeated indices, after normalization, are an error.
+ * @returns The normalized indices.
+ * @throws If an index is outside of `[-ndim, ndim)`, or if `unique` is set and indices repeat.
+ */
 export function normalizeIndices(ndim: number, indices: number | readonly number[] | undefined, unique = true): number[] {
   if (indices === undefined) return []
   const normalized = [indices].flat().map((index) => normalizeIndex(ndim, index))
@@ -20,15 +35,39 @@ export function normalizeIndices(ndim: number, indices: number | readonly number
   return normalized
 }
 
+/** `n` ones, none for negative `n`. */
 const singletons = (n: number): number[] => new Array<number>(Math.max(n, 0)).fill(1)
 
-/** Append `n` dimensions of size one: `(1, 2, 3)` and `n = 2` give `(1, 2, 3, 1, 1)`. */
+/**
+ * Unsqueeze multiple times in the rightmost dimension: a tensor of shape `(1, 2, 3)` and `n = 2` give the shape
+ * `(1, 2, 3, 1, 1)`.
+ *
+ * @param x - Tensor to unsqueeze.
+ * @param n - Number of times to unsqueeze.
+ * @returns Unsqueezed tensor, a view.
+ */
 export const unsqueezeRight = (x: Tensor, n: number): Tensor => x.reshape([...x.shape, ...singletons(n)])
 
-/** Prepend `n` dimensions of size one: `(1, 2, 3)` and `n = 2` give `(1, 1, 1, 2, 3)`. */
+/**
+ * Unsqueeze multiple times in the leftmost dimension: a tensor of shape `(1, 2, 3)` and `n = 2` give the shape
+ * `(1, 1, 1, 2, 3)`.
+ *
+ * @param x - Tensor to unsqueeze.
+ * @param n - Number of times to unsqueeze.
+ * @returns Unsqueezed tensor, a view.
+ */
 export const unsqueezeLeft = (x: Tensor, n: number): Tensor => x.reshape([...singletons(n), ...x.shape])
 
-/** Insert `n` dimensions of size one at `dim`: `(1, 2, 3)`, `dim = 2` and `n = 2` give `(1, 2, 1, 1, 3)`. */
+/**
+ * Unsqueeze multiple times at a specific dimension: a tensor of shape `(1, 2, 3)`, `dim = 2` and `n = 2` give the shape
+ * `(1, 2, 1, 1, 3)`.
+ *
+ * @param x - Tensor to unsqueeze.
+ * @param dim - Dimension to unsqueeze at. Negative values are allowed; -1 appends the dimensions.
+ * @param n - Number of times to unsqueeze.
+ * @returns Unsqueezed tensor, a view.
+ * @throws If `n` is negative or `dim` out of range.
+ */
 export function unsqueezeAt(x: Tensor, dim: number, n: number): Tensor {
   if (n === 0) return x
   if (n === 1) return x.unsqueeze(dim)
@@ -40,7 +79,20 @@ export function unsqueezeAt(x: Tensor, dim: number, n: number): Tensor {
   return x.reshape([...x.shape.slice(0, d), ...singletons(n), ...x.shape.slice(d)])
 }
 
-/** Unsqueeze tensors at `dim` to `ndim` dimensions, by default to the largest number of dimensions among them. */
+/**
+ * Unsqueeze tensors at a specific dimension to the same number of dimensions.
+ *
+ * - Tensors with shapes `(1, 2, 3)` and `(1, 3)` and `dim = -2` result in tensors with shapes `(1, 2, 3)` and
+ *   `(1, 1, 3)`, as the maximum number of input dimensions is 3.
+ * - Tensors with shapes `(1, 2, 3)` and `(1, 3)` and `dim = 1` and `ndim = 4` result in tensors with shapes
+ *   `(1, 1, 2, 3)` and `(1, 1, 1, 3)`.
+ *
+ * @param x - Tensors to unsqueeze.
+ * @param dim - Dimension to unsqueeze at.
+ * @param ndim - Number of dimensions to unsqueeze to. By default the maximum number of dimensions of the input tensors.
+ * @returns Unsqueezed tensors (views) with the same number of dimensions.
+ * @throws If `ndim` is smaller than the smallest number of dimensions of the tensors.
+ */
 export function unsqueezeTensorsAt(x: Tensor[], dim: number, ndim?: number): Tensor[] {
   if (ndim !== undefined && ndim < Math.min(...x.map((el) => el.rank))) {
     throw new Error('ndim must be greater or equal to the minimum number of dimensions of the input tensors')
@@ -49,29 +101,56 @@ export function unsqueezeTensorsAt(x: Tensor[], dim: number, ndim?: number): Ten
   return x.map((el) => unsqueezeAt(el, dim, target - el.rank))
 }
 
-/** Unsqueeze tensors on the left to the same number of dimensions, at least `ndim`. */
+/**
+ * Unsqueeze tensors on the left to the same number of dimensions.
+ *
+ * @param x - Tensors to unsqueeze.
+ * @param ndim - Minimum number of dimensions to unsqueeze to. The tensors are unsqueezed to the maximum of it and of
+ *   their numbers of dimensions.
+ * @returns Unsqueezed tensors (views).
+ */
 export function unsqueezeTensorsLeft(x: Tensor[], ndim = 0): Tensor[] {
   const target = Math.max(ndim, ...x.map((el) => el.rank))
   return x.map((el) => unsqueezeLeft(el, target - el.rank))
 }
 
-/** Unsqueeze tensors on the right to the same number of dimensions, at least `ndim`. */
+/**
+ * Unsqueeze tensors on the right to the same number of dimensions.
+ *
+ * @param x - Tensors to unsqueeze.
+ * @param ndim - Minimum number of dimensions to unsqueeze to. The tensors are unsqueezed to the maximum of it and of
+ *   their numbers of dimensions.
+ * @returns Unsqueezed tensors (views).
+ */
 export function unsqueezeTensorsRight(x: Tensor[], ndim = 0): Tensor[] {
   const target = Math.max(ndim, ...x.map((el) => el.rank))
   return x.map((el) => unsqueezeRight(el, target - el.rank))
 }
 
 /**
- * Broadcast tensors after unsqueezing them on the right to the same number of dimensions.
+ * Broadcasting on the right.
  *
- * Shapes `(1, 2, 3)`, `(1, 2)` and `(2)` all become `(2, 2, 3)`.
+ * Given multiple tensors, apply broadcasting with unsqueezing on the right: first, tensors are unsqueezed on the right
+ * to the same number of dimensions, then `broadcastTensors` is used. Broadcasting on the left is the regular
+ * `broadcastTensors`.
+ *
+ * Tensors with shapes `(1, 2, 3)`, `(1, 2)` and `(2)` result in tensors with shapes `(2, 2, 3)`.
+ *
+ * @param x - Tensors to broadcast.
+ * @returns Broadcasted tensors (views).
  */
 export const broadcastRight = (...x: Tensor[]): Tensor[] => broadcastTensors(...unsqueezeTensorsRight(x))
 
 /**
- * Reduce expanded dimensions of a view to size one, which undoes `expand`.
+ * Reduce expanded dimensions in a view to singletons.
  *
- * Only the dimensions `dims` are reduced, by default all.
+ * Reduce either all or specific dimensions to a singleton if they point to the same memory address, i.e. have a stride
+ * of zero. This undoes `expand`.
+ *
+ * @param x - Input tensor.
+ * @param dims - Only reduce expanded dimensions in the specified dimensions. By default all expanded dimensions are
+ *   reduced.
+ * @returns A view of `x` with the same number of dimensions.
  */
 export function reduceView(x: Tensor, dims?: number | readonly number[]): Tensor {
   const reduced = dims === undefined ? x.shape.map((_, d) => d) : normalizeIndices(x.rank, dims, false)
@@ -128,10 +207,14 @@ function collapsible(oldShape: Shape, newShape: Shape, oldStrides: readonly numb
 }
 
 /**
- * Reshape a tensor and keep broadcast (stride zero) dimensions broadcast where possible.
+ * Reshape a tensor while preserving broadcasted (stride 0) dimensions where possible.
  *
- * One entry of `shape` may be -1. Only dimensions that are joined with dimensions that are not broadcast are
- * copied.
+ * Only broadcasted dimensions that are joined with dimensions that are not broadcasted are copied.
+ *
+ * @param x - The input tensor to reshape.
+ * @param shape - The target shape. One of the values can be -1 and its size is inferred.
+ * @returns A tensor reshaped to the target shape, preserving broadcasted dimensions where feasible.
+ * @throws If the shape does not fit the number of elements, or more than one value is -1.
  */
 export function reshapeBroadcasted(x: Tensor, shape: Shape): Tensor {
   const known = shape.reduce((a, b) => (b === -1 ? a : a * b), 1)
@@ -152,17 +235,38 @@ export function reshapeBroadcasted(x: Tensor, shape: Shape): Tensor {
   return view(dense.expand(x.shape))!
 }
 
-/** Flat index of the multi-dimensional integer index `multiIndex` into a tensor of shape `dims`. */
+/**
+ * Convert a multi-dimensional index into a flat index, as `numpy.ravel_multi_index`.
+ *
+ * @param multiIndex - Integer index tensors, one per dimension.
+ * @param dims - The shape of the tensor being indexed.
+ * @returns Flattened index, of the broadcast shape of the index tensors.
+ * @throws If the number of index tensors is not the number of dimensions.
+ */
 export function ravelMultiIndex(multiIndex: readonly Tensor[], dims: readonly number[]): Tensor {
   if (multiIndex.length !== dims.length) throw new Error('multiIndex and dims must have the same length')
   return multiIndex.slice(1).reduce((flat, index, k) => flat.mul(full([], dims[k + 1], 'int32')).add(index), multiIndex[0])
 }
 
 /**
- * `rearrange` that keeps broadcast dimensions broadcast.
+ * Rearrange a tensor with broadcasting.
  *
- * The tensor is first broadcast to `broadcastedShape`, if given. With `reduceViews`, broadcast dimensions of the
- * result are reduced to singletons.
+ * Performs `rearrange` on a tensor while preserving broadcasting: stride-0 dimensions are kept as stride-0 if possible
+ * and not made contiguous, thus saving memory. Unlike the Python function, this supports the patterns of `rearrange`
+ * only, not those of `einops.repeat`.
+ *
+ * A tensor of shape `(1, 16, 1, 768, 256)` with the pattern `'... (phase k1) k0 -> phase ... k1 k0'` and
+ * `sizes: { phase: 8 }` gives the shape `(8, 1, 16, 1, 96, 256)`. A tensor of shape `(1, 1, 1, 768, 1)` with
+ * `broadcastedShape: [1, 16, 1, 768, 256]` gives the same shape with `reduceViews: false`, and `(8, 1, 1, 1, 96, 1)`
+ * with `reduceViews: true`.
+ *
+ * @param x - The input tensor to rearrange.
+ * @param pattern - The rearrange pattern, see `rearrange`.
+ * @param options.broadcastedShape - The shape to broadcast the tensor to before rearranging. By default no additional
+ *   broadcasting is performed.
+ * @param options.reduceViews - Whether stride-0 dimensions are reduced to singleton dimensions after rearranging. True
+ *   by default.
+ * @param options.sizes - The lengths of the axes in the pattern that cannot be inferred.
  */
 export function broadcastedRearrange(
   x: Tensor,
@@ -174,13 +278,25 @@ export function broadcastedRearrange(
   return reduceViews ? reduceView(result) : result
 }
 
-/** Expand a tensor to `size` along `dim`. */
+/**
+ * Expand a tensor in one dimension.
+ *
+ * @param x - The tensor to expand.
+ * @param dim - The dimension to expand, which has to have size one or `size`.
+ * @param size - The size to expand to.
+ */
 export const expandDim = (x: Tensor, dim: number, size: number): Tensor => x.expand(x.shape.with(normalizeIndex(x.rank, dim), size))
 
 /**
- * Broadcast shapes against each other in all dimensions but `dim`, where each shape keeps its size.
+ * Broadcast shapes against each other, except along one dimension.
  *
- * Shapes are first padded with ones on the left to the same length.
+ * Inputs are first left-padded with ones to a common number of dimensions. All dimensions except `dim` are then
+ * broadcast normally. Each output shape keeps its input's original size along `dim`.
+ *
+ * @param shapes - Shapes to broadcast.
+ * @param dim - Dimension to exclude from broadcasting. Negative values are normalized relative to the common
+ *   (left-padded) number of dimensions.
+ * @returns One target shape per input; they agree in every dimension except `dim`.
  */
 export function broadcastShapesExcept(shapes: readonly Shape[], dim: number): number[][] {
   const ndim = Math.max(...shapes.map((shape) => shape.length))
@@ -191,9 +307,15 @@ export function broadcastShapesExcept(shapes: readonly Shape[], dim: number): nu
 }
 
 /**
- * Concatenate tensors along `dim` and keep dimensions broadcast that are broadcast in all of them.
+ * Concatenate tensors while preserving broadcasting: dimensions that are broadcasted (stride 0) in all tensors are not
+ * copied.
  *
- * With `reduceViews` these dimensions are singletons in the result, otherwise they are expanded.
+ * @param tensors - The tensors to concatenate. They have to have the same shape except along `dim`.
+ * @param dim - The dimension to concatenate along.
+ * @param reduceViews - Whether stride-0 dimensions are singleton dimensions in the result. Otherwise they are expanded
+ *   to their size.
+ * @returns The concatenated tensor.
+ * @throws If the tensors differ in their number of dimensions or in a size other than along `dim`.
  */
 export function broadcastedConcatenate(tensors: readonly Tensor[], dim: number, reduceViews = true): Tensor {
   const first = tensors[0]

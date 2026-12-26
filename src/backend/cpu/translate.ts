@@ -28,12 +28,14 @@ type Statement =
   | { kind: 'jump'; word: string }
   | { kind: 'return'; value?: Node }
   | { kind: 'call'; value: Node }
+/** A parsed function. */
 interface FunctionSource {
   name: string
   parameters: [name: string, type: string][]
   result?: string
   body: Statement[]
 }
+/** The parsed declarations of a piece of WGSL. */
 interface Source {
   constants: [name: string, value: Node][]
   aliases: [name: string, type: string][]
@@ -58,7 +60,9 @@ interface Value {
   elements?: Value[]
   fresh?: boolean
 }
+/** The values that names refer to. */
 type Scope = Map<string, Value>
+/** A translated function. */
 interface Callable {
   name: string
   parameters: Type[]
@@ -85,8 +89,10 @@ interface Context {
   loops?: number
 }
 
+/** One token of WGSL, after optional white space. */
 const TOKEN =
   /\s*(vec[234]<\w+>|bitcast<\w+>|array<(?:[^<>]|<[^<>]*>)*>|var<[^>]*>|(?:\d+\.\d*|\.\d+)(?:e[-+]?\d+)?|\d+e[-+]?\d+|0x[0-9a-f]+u?|\d+u?|[A-Za-z_]\w*|->|&&|\|\||<<|>>|[<>=!]=|\+\+|--|[-+*/]=|[-+*/%<>!&|^().,;{}:=@[\]])/y
+/** Binding strength of the binary operators. */
 const PRECEDENCE: Record<string, number> = { '||': 1, '&&': 2, '|': 3, '^': 3, '&': 4, '==': 5, '!=': 5, '<': 6, '<=': 6, '>': 6, '>=': 6, '<<': 7, '>>': 7, '+': 8, '-': 8, '*': 9, '/': 9, '%': 9 }
 const ARITHMETIC: Record<string, string> = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }
 const SCALARS = ['f32', 'i32', 'u32', 'bool']
@@ -94,10 +100,14 @@ const MATH = ['exp', 'log', 'log2', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
 const GENERIC = ['abs', 'max', 'min', 'floor', 'ceil', 'sqrt', 'trunc']
 /** Position of the pointers of the meta buffer and the other buffers in the record of a job, by binding. */
 const POINTERS = 10
+/** Number of components of a vector type, zero for other types. */
 const lanesOf = (type: Type): number => Number(/^b?vec(\d)$/.exec(type)?.[1] ?? 0)
+/** Whether a type is an array or a struct, which lives in memory. */
 const isAggregate = (type: Type): boolean => !SCALARS.includes(type) && !lanesOf(type)
+/** The AssemblyScript type of a value of a WGSL type. */
 const asType = (type: Type): string => (lanesOf(type) ? 'v128' : isAggregate(type) ? 'usize' : type)
 
+/** Parser of the subset of WGSL that the kernels use. */
 class Parser {
   private readonly tokens: string[] = []
   private at = 0
@@ -278,6 +288,9 @@ export class Translator {
   /** AssemblyScript of all declarations that were translated. */
   readonly emitted: string[] = ['let META: usize = 0']
 
+  /**
+   * @param prelude - WGSL declarations that expressions translated with `scalar` may use.
+   */
   constructor(prelude: string) {
     this.prelude = this.library(prelude)
   }

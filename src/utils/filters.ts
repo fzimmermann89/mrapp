@@ -2,6 +2,7 @@
 import { conv, eye, normalizeDim, padNd, tensor, where } from '../tensor/index.ts'
 import type { PadMode, Tensor } from '../tensor/index.ts'
 
+/** Padding of the filters. */
 export interface FilterOptions {
   /** Padding that keeps the shape of the input. */
   padMode?: PadMode
@@ -10,11 +11,18 @@ export interface FilterOptions {
 }
 
 /**
- * Apply one-dimensional kernels successively along the dimensions `dims`.
+ * Apply the separable filter kernels to the tensor `x` along the dimensions `dims`, one after the other.
  *
- * Each step is a cross-correlation without conjugating the kernel. The shape is unchanged unless `padMode` is
- * `'none'`, which keeps only the positions where the kernel fits into the input. The result has the promoted
- * dtype of input and kernels.
+ * Each step is a cross-correlation without conjugating the kernel. Does padding to keep the output the same size as the
+ * input, unless `padMode` is `'none'`, which keeps only the positions where the kernel fits into the input.
+ *
+ * @param x - Tensor to filter.
+ * @param kernels - 1D kernels to apply to the tensor.
+ * @param dims - Dimensions to filter over. Must have the same length as `kernels`.
+ * @param padMode - Padding mode.
+ * @param padValue - Padding value for `padMode: 'constant'`.
+ * @returns The filtered tensor, with the promoted dtype of the input and the kernels.
+ * @throws If `kernels` and `dims` differ in length.
  */
 export function filterSeparable(
   x: Tensor,
@@ -44,10 +52,18 @@ function perDim(x: Tensor, values: number | readonly number[], dims: number | re
 }
 
 /**
- * Smooth with a separable Gaussian filter along `dims` (all dimensions by default).
+ * Apply a Gaussian filter along `dims`.
  *
- * Each dimension uses samples of `exp(-t^2 / (2 sigma^2))`, cut off at `ceil(truncate * sigma)` elements on
- * either side and normalised to sum one. `sigmas` is one standard deviation for all or one per dimension.
+ * Each dimension uses samples of `exp(-t^2 / (2 sigma^2))`, cut off at `ceil(truncate * sigma)` elements on either side
+ * and normalised to sum one.
+ *
+ * @param x - Tensor to filter.
+ * @param sigmas - Standard deviation of the Gaussian kernel, in elements. One for all or one per dimension.
+ * @param dims - Dimension or dimensions to filter over. By default all.
+ * @param options.truncate - Truncate the filter at this many standard deviations, by default 3.
+ * @param options.padMode - Padding mode, by default `'constant'`.
+ * @param options.padValue - Padding value for `padMode: 'constant'`.
+ * @throws If a standard deviation is not positive, or their number does not match `dims`.
  */
 export function gaussianFilter(
   x: Tensor,
@@ -67,8 +83,16 @@ export function gaussianFilter(
 }
 
 /**
- * Smooth by averaging over a rectangular neighbourhood of `width` elements along `dims` (all dimensions by
- * default). Widths larger than the size of the dimension are clipped to it.
+ * Apply a uniform filter along `dims`: the mean over a neighbourhood of `width` elements.
+ *
+ * Widths larger than the size of the dimension are clipped to it. An even width is allowed with a warning; its window
+ * has one element more after the centre than before it.
+ *
+ * @param x - Tensor to filter.
+ * @param width - Width of the uniform kernel, in elements. One for all or one per dimension.
+ * @param dims - Dimension or dimensions to filter over. By default all.
+ * @param options - Padding mode and value, see `FilterOptions`.
+ * @throws If a width is not positive, or their number does not match `dims`.
  */
 export function uniformFilter(x: Tensor, width: number | readonly number[], dims?: number | readonly number[], options: FilterOptions = {}): Tensor {
   const { padMode = 'constant', padValue = 0 } = options
@@ -86,6 +110,12 @@ export function uniformFilter(x: Tensor, width: number | readonly number[], dims
  *
  * Filter `i` samples `exp(-(x^2 + y^2) / (2 sigma^2)) cos(2 pi frequency (x cos(theta) + y sin(theta)))` with
  * `theta = i pi / nFilters` on the centred pixel grid. Each filter has zero mean and, if not zero, unit norm.
+ *
+ * @param nFilters - Number of orientations.
+ * @param kernelSize - Size `(ky, kx)` of the filters in pixels.
+ * @param sigma - Standard deviation of the envelope in pixels.
+ * @param frequency - Frequency of the cosine in cycles per pixel.
+ * @throws If `sigma` is not positive and finite.
  */
 export function gaborFilters2d(nFilters: number, kernelSize: readonly [number, number], sigma = 2.0, frequency = 0.25): Tensor {
   if (!Number.isFinite(sigma) || sigma <= 0) throw new Error('sigma must be positive and finite')
@@ -151,13 +181,18 @@ export function fftFilters(kernelSize: readonly number[]): Tensor {
     )
 }
 
+/** An error unless `width` is finite and positive. */
 function checkWidth(width: number): void {
   if (!Number.isFinite(width) || width <= 0) throw new Error('width must be finite and positive.')
 }
 
 /**
- * Continuous Hann window with unit gain at the origin: `(1 + cos(2 pi coordinate / width)) / 2` inside the
- * full support `width` and zero outside.
+ * Continuous Hann window with unit gain at the origin: `(1 + cos(2 pi coordinate / width)) / 2` inside the full support
+ * `width` and zero outside.
+ *
+ * @param coordinate - Positions at which the window is evaluated.
+ * @param width - Full width of the support, in the unit of `coordinate`.
+ * @throws If `width` is not finite and positive.
  */
 export function hannWindow(coordinate: Tensor, width: number): Tensor {
   checkWidth(width)
@@ -168,6 +203,10 @@ export function hannWindow(coordinate: Tensor, width: number): Tensor {
 /**
  * Continuous Gaussian window with unit gain at the origin and full width at half maximum `width`:
  * `exp(-4 log(2) (coordinate / width)^2)`.
+ *
+ * @param coordinate - Positions at which the window is evaluated.
+ * @param width - Full width at half maximum, in the unit of `coordinate`.
+ * @throws If `width` is not finite and positive.
  */
 export function gaussianWindow(coordinate: Tensor, width: number): Tensor {
   checkWidth(width)
@@ -182,10 +221,14 @@ export function gaussianWindow(coordinate: Tensor, width: number): Tensor {
 }
 
 /**
- * Hann window on the radius of scaled coordinates.
+ * Hann window on the radius of scaled coordinates: `hannWindow(r, 2)` with
+ * `r^2 = sum_k (coordinates[k] / (widths[k] / 2))^2`, where each scaled coordinate is clipped to `[-1, 1]`.
  *
- * `coordinates` are broadcastable tensors, one per direction, and `widths` the full support widths along each
- * of them; unequal widths give an ellipsoidal support.
+ * @param coordinates - Broadcastable tensors, one per direction.
+ * @param widths - Full support width along each direction; unequal widths give an ellipsoidal support.
+ * @returns The window, of the broadcast shape of the coordinates. Its gradient at the origin is zero.
+ * @throws If there are no coordinates, their number differs from that of the widths, or a width is not finite and
+ *   positive.
  */
 export function radialHannWindow(coordinates: readonly Tensor[], widths: readonly number[]): Tensor {
   if (coordinates.length === 0 || coordinates.length !== widths.length) {

@@ -6,7 +6,13 @@ import { Tensor, createdIn, noGrad, record, sizeOf, tidy, withGrad } from './ten
 import type { Shape } from './tensor.ts'
 import { cat, narrow, ones, reshape, zeros } from './views.ts'
 
-/** Sum `x` over the dimensions that were broadcast from `shape`. */
+/**
+ * Sum `x` over the dimensions that were broadcast from `shape`: the adjoint of broadcasting a tensor of `shape` to the
+ * shape of `x`.
+ *
+ * @param x - Tensor of a shape that `shape` broadcasts to.
+ * @param shape - Shape of the result.
+ */
 export function sumToShape(x: Tensor, shape: Shape): Tensor {
   if (x.rank === shape.length && x.shape.every((n, d) => n === shape[d])) return x
   const lead = x.rank - shape.length
@@ -14,6 +20,10 @@ export function sumToShape(x: Tensor, shape: Shape): Tensor {
   return reshape(sum(x, dims, true), shape)
 }
 
+/**
+ * A cotangent in the shape and dtype of its input: summed over broadcast dimensions and, for a real input, without
+ * imaginary part.
+ */
 function matchInput(grad: Tensor, input: Tensor): Tensor {
   let g = sumToShape(grad, input.shape)
   if (isComplex(g.dtype) && !isComplex(input.dtype)) g = realPart(g)
@@ -21,12 +31,21 @@ function matchInput(grad: Tensor, input: Tensor): Tensor {
 }
 
 /**
- * Cotangents of `inputs` given the cotangents `gradOutputs` of `outputs`.
+ * Cotangents of `inputs` given the cotangents `gradOutputs` of `outputs`, by reverse mode differentiation of the
+ * recorded graph.
  *
  * Follows the PyTorch convention for complex tensors: the gradient of a real loss with respect to `x` is
- * `dL/dRe(x) + i dL/dIm(x)`. With `createGraph` the result can be differentiated again. Without it, a cotangent
- * is disposed once it is used, and so is a tensor in `owned` once no vjp reads it any more, which bounds the
- * memory of the reverse pass.
+ * `dL/dRe(x) + i dL/dIm(x)`. With `createGraph` the result can be differentiated again. Without it, a cotangent is
+ * disposed once it is used, and so is a tensor in `owned` once no vjp reads it any more, which bounds the memory of the
+ * reverse pass.
+ *
+ * @param outputs - Tensors to differentiate.
+ * @param inputs - Tensors to differentiate with respect to. The graph is not followed beyond them.
+ * @param gradOutputs - Cotangent of each output, of its shape.
+ * @param createGraph - Record the reverse pass, for higher derivatives.
+ * @param owned - Tensors of the graph that may be disposed during the pass.
+ * @returns The cotangent of each input, `undefined` for inputs that the outputs do not depend on. Integer and boolean
+ *   tensors get no cotangent.
  */
 export function backward(
   outputs: Tensor[],
@@ -110,7 +129,9 @@ function leaf(x: Tensor): Tensor {
   return out
 }
 
+/** What a differentiated function returns: one tensor or a list. */
 type Outputs = Tensor | Tensor[]
+/** `y` as a list. */
 const list = (y: Outputs): Tensor[] => (Array.isArray(y) ? y : [y])
 
 /** The outputs of a differentiated function cut off from their graph, whose tensors `owned` are disposed, unless the graph is kept. */
@@ -122,8 +143,18 @@ function settle(outputs: Tensor[], owned: ReadonlySet<Tensor>, createGraph: bool
 }
 
 /**
- * Vector-Jacobian product: the outputs of `f` at `inputs` and the cotangents of `inputs` for the given
- * cotangents of the outputs, or those that a function returns for the outputs.
+ * Vector-Jacobian product: the outputs of `f` at `inputs` and the cotangents of `inputs` for the given cotangents of
+ * the outputs, or those that a function returns for the outputs.
+ *
+ * For a function with Jacobian `J` and a cotangent `v` this is `J^H v`, with the convention for complex tensors of
+ * `backward`.
+ *
+ * @param f - Function to differentiate. It is called once, with tensors that hold the values of `inputs`.
+ * @param inputs - Point at which `f` is evaluated.
+ * @param cotangents - One cotangent per output, or a function that computes them from the outputs.
+ * @param createGraph - Keep the graph, so that the results can be differentiated again.
+ * @returns The outputs, detached unless `createGraph` is set, and one cotangent per input, zeros for inputs the outputs
+ *   do not depend on.
  */
 export function vjp(
   f: (...inputs: Tensor[]) => Outputs,
@@ -143,7 +174,12 @@ export function vjp(
 /**
  * Jacobian-vector product: the outputs of `f` at `inputs` and their directional derivatives along `tangents`.
  *
- * Computed with two reverse passes.
+ * Computed with two reverse passes, as the derivative of the vjp with respect to its cotangent.
+ *
+ * @param f - Function to differentiate.
+ * @param inputs - Point at which `f` is evaluated.
+ * @param tangents - One direction per input, of its shape.
+ * @returns The outputs and one tangent per output.
  */
 export function jvp(f: (...inputs: Tensor[]) => Outputs, inputs: Tensor[], tangents: Tensor[]): [outputs: Tensor[], tangents: Tensor[]] {
   return tidy(() => {
@@ -161,7 +197,15 @@ export function jvp(f: (...inputs: Tensor[]) => Outputs, inputs: Tensor[], tange
   })
 }
 
-/** The value of the scalar function `f` at `inputs` and its gradients. */
+/**
+ * The value of the scalar function `f` at `inputs` and its gradients.
+ *
+ * @param f - Function that returns a tensor with a single element.
+ * @param inputs - Point at which `f` is evaluated.
+ * @param createGraph - Keep the graph, so that the gradients can be differentiated again.
+ * @returns The value and one gradient per input, of its shape.
+ * @throws If `f` does not return a single element.
+ */
 export function valueAndGrad(f: (...inputs: Tensor[]) => Tensor, inputs: Tensor[], createGraph = false): [value: Tensor, grads: Tensor[]] {
   const seed = ([value]: Tensor[]): Tensor[] => {
     if (value.size !== 1) throw new Error(`Gradients need a scalar function, got shape [${value.shape}]`)
@@ -171,17 +215,21 @@ export function valueAndGrad(f: (...inputs: Tensor[]) => Tensor, inputs: Tensor[
   return [value, grads]
 }
 
-/** Gradients of the scalar function `f` at `inputs`. */
+/** Gradients of the scalar function `f` at `inputs`, one per input. See `valueAndGrad`. */
 export const grad = (f: (...inputs: Tensor[]) => Tensor, inputs: Tensor[], createGraph = false): Tensor[] =>
   valueAndGrad(f, inputs, createGraph)[1]
 
 /**
  * The outputs of `f` at `inputs` without the graph of the operations of `f`: the vjp evaluates `f` again and
- * differentiates that run, so that its graph is alive only during the vjp.
+ * differentiates that run, so that its graph is alive only during the vjp. As `torch.utils.checkpoint.checkpoint`.
  *
- * For a long chain of operations, split into checkpoints, this trades a second evaluation for the memory of all
- * but one of the graphs. `f` may depend on tensors that require gradients only through `inputs`, its outputs
- * share a dtype, and the result cannot be differentiated twice.
+ * For a long chain of operations, split into checkpoints, this trades a second evaluation for the memory of all but one
+ * of the graphs. `f` may depend on tensors that require gradients only through `inputs`, its outputs share a dtype, and
+ * the result cannot be differentiated twice.
+ *
+ * @param f - Function to evaluate. It has to give the same result when it is called again.
+ * @param inputs - Arguments of `f`.
+ * @returns The outputs of `f`, which require gradients if an input does.
  */
 export function checkpoint(f: (...inputs: Tensor[]) => Tensor[], inputs: Tensor[]): Tensor[] {
   const [outputs, owned] = createdIn(() => noGrad(() => f(...inputs)))

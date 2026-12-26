@@ -67,6 +67,10 @@ function axpy(out: usize, outStep: usize, x: usize, xStep: usize, w: usize, n: i
   }
 }
 
+/**
+ * Part `part` of `parts` of a convolution job: the rows of the result in this part, each as the sum over kernel
+ * elements and summed channels.
+ */
 export function conv(job: usize, part: i32, parts: i32): void {
   const mode = arg(job, MODE) & 3
   const transposed = (arg(job, MODE) & TRANSPOSED) != 0

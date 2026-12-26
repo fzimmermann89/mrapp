@@ -5,6 +5,15 @@ import type { DType } from './dtype.ts'
 import { MAX_RANK, Tensor, contiguousStrides, record } from './tensor.ts'
 import type { Cotangent, Operand, Shape } from './tensor.ts'
 
+/**
+ * WGSL functions that the kernels share.
+ *
+ * Complex numbers are `vec2<f32>` (re, im): `cmul`, `cconj`, `cdiv`, `cexp`, `clog`, `csqrt` (principal root), `cpow`,
+ * `csgn`, `csin`, `ccos`. For real numbers: `fpow` (also for negative bases with integer exponents), `ferf` (the
+ * approximation 7.1.26 of Abramowitz and Stegun, absolute error below `1.5e-7`), `fexpm1`, `flog1p`, `fsinc`, the tests
+ * `nonfinite` and `fnan` on the bits of a float, `fmax` and `fmin` that return a NaN operand, and the integer
+ * `ifloordiv` that rounds down.
+ */
 export const PRELUDE = `
 const PI = 3.141592653589793;
 fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -65,8 +74,10 @@ fn ifloordiv(a: i32, b: i32) -> i32 {
 }
 `
 
+/** WGSL of a result: one expression for all dtypes, or one per dtype the operation is defined for. */
 type Expression = string | Partial<Record<DType, string>>
 
+/** Definition of an element-wise kernel: its WGSL, the dtypes it computes with and its derivative. */
 export interface MapSpec {
   /** WGSL for the result in terms of the inputs `a`, `b`, `c`, by dtype of the inputs. */
   expr: Expression
@@ -76,13 +87,20 @@ export interface MapSpec {
   inputs?: (dtype: DType) => DType[]
   /** Dtype of the result from the dtype of the inputs. */
   out?: (dtype: DType) => DType
+  /**
+   * Cotangents of the inputs for the cotangent `grad` of the result `out`. Without it the operation is not
+   * differentiable and its result is a constant for autograd.
+   */
   vjp?: (grad: Tensor, out: Tensor, ...inputs: Operand[]) => Cotangent[]
   /** What the vjp reads the values of, by default the inputs and the result. The rest can be freed before it runs. */
   reads?: 'nothing' | 'result' | 'inputs'
 }
 
+/** Domain of operations on real or complex floats: integers and booleans are computed as `float32`. */
 const float = (dtype: DType): DType => (isFloating(dtype) ? dtype : 'float32')
+/** Domain of arithmetic: booleans are computed as `int32`. */
 const numeric = (dtype: DType): DType => (dtype === 'bool' ? 'int32' : dtype)
+/** Domain of operations that are only defined for real floats: `float32`, and an error for complex tensors. */
 const real = (dtype: DType): DType => {
   if (isComplex(dtype)) throw new Error('Not defined for complex tensors')
   return 'float32'
@@ -92,7 +110,9 @@ const ordered = (dtype: DType): DType => {
   if (isComplex(dtype)) throw new Error('Not defined for complex tensors')
   return numeric(dtype)
 }
+/** Domain or result of logical operations. */
 const bool = (): DType => 'bool'
+/** The imaginary unit. */
 const I = complex(0, 1)
 
 /** The element-wise kernels. The CPU backend generates its kernels from the same table. */
@@ -283,6 +303,7 @@ export function broadcastStrides(x: Tensor, shape: Shape): number[] {
   return shape.map((_, d) => (d < lead || x.shape[d - lead] === 1 ? 0 : x.strides[d - lead]))
 }
 
+/** Names of the inputs in the WGSL of a kernel. */
 const NAMES = ['a', 'b', 'c', 'd']
 
 /** WGSL statements that set `p0, p1, ...` to the element positions of strided inputs for the output element `i`. */
@@ -301,9 +322,24 @@ export function stridedPositions(count: number, base: number): string {
   }`
 }
 
-/** Layout of the meta buffer of kernels with strided inputs: header, flags, output shape, then one slot per input. */
+/**
+ * Index of the first input slot in the meta buffer of kernels with strided inputs.
+ *
+ * The buffer holds the two entries of `run`, the rank at index 2, a flag at index 3 that is one if all inputs are dense
+ * in the output shape, and the output shape in the next `MAX_RANK` entries. Each input then has a slot of
+ * `MAX_RANK + 1` entries: its offset and its strides in the output shape.
+ */
 export const META_INPUTS = 4 + MAX_RANK
 
+/**
+ * Meta buffer of a kernel with strided inputs, in the layout described at `META_INPUTS`.
+ *
+ * @param shape - Shape of the output, which the inputs are broadcast to.
+ * @param inputs - The inputs in the order of their slots. A scalar takes a slot too: real and imaginary part as the
+ *   bits of two `float32`, and the real part again as an integer.
+ * @param extra - Number of entries to append for the parameters of the kernel.
+ * @returns The buffer, whose first two entries `run` fills in.
+ */
 export function stridedMeta(shape: Shape, inputs: (Tensor | Complex)[], extra = 0): Int32Array {
   const slot = MAX_RANK + 1
   const meta = new Int32Array(META_INPUTS + slot * inputs.length + extra)
@@ -329,7 +365,18 @@ export function stridedMeta(shape: Shape, inputs: (Tensor | Complex)[], extra = 
   return meta
 }
 
-/** Apply the element-wise kernel `name` to broadcast inputs. */
+/**
+ * Apply the element-wise kernel `name` to broadcast inputs.
+ *
+ * The inputs are promoted to a common dtype (see `promote` and `scalarDType`), which the kernel may widen, e.g. to
+ * `float32` for a division. The shapes broadcast as in NumPy and PyTorch. If the kernel has a derivative, the operation
+ * is recorded for differentiation.
+ *
+ * @param name - Key of the kernel in `specs`.
+ * @param args - Inputs in the order `a`, `b`, `c` of the kernel.
+ * @returns A new contiguous tensor of the broadcast shape.
+ * @throws If the kernel is not defined for the dtype, or if the shapes do not broadcast.
+ */
 export function map(name: string, ...args: Operand[]): Tensor {
   const spec = specs[name]
   const tensors = args.filter((x) => x instanceof Tensor) as Tensor[]
@@ -380,82 +427,201 @@ ${kernelHead(`${buffers.filter((_, k) => isTensor[k]).join('\n')}
   return out
 }
 
+/** The function of one argument that applies kernel `name`. */
 const unary = (name: string) => (x: Operand) => map(name, x)
+/** The function of two arguments that applies kernel `name`. */
 const binary = (name: string) => (a: Operand, b: Operand) => map(name, a, b)
 
+/** Element-wise `a + b` with broadcasting and type promotion. Booleans are added as `int32`. */
 export const add = binary('add')
+/** Element-wise `a - b` with broadcasting and type promotion. Booleans are subtracted as `int32`. */
 export const sub = binary('sub')
+/** Element-wise `a * b` with broadcasting and type promotion. Booleans are multiplied as `int32`. */
 export const mul = binary('mul')
+/** Element-wise true division `a / b` with broadcasting. Integers and booleans are divided as `float32`. */
 export const div = binary('div')
-/** `a * conj(b)`. */
+/** Element-wise `a * conj(b)`, in one kernel. For real tensors the same as `mul`. */
 export const mulConj = binary('mulConj')
-/** `a / conj(b)`. */
+/** Element-wise `a / conj(b)`, in one kernel. For real tensors the same as `div`. */
 export const divConj = binary('divConj')
+/**
+ * Element-wise `floor(a / b)`, as `torch.floor_divide`.
+ *
+ * Integers stay integers and are rounded towards negative infinity; an integer division by zero gives zero. Not defined
+ * for complex tensors and not differentiable.
+ */
 export const floorDivide = binary('floorDivide')
+/**
+ * Element-wise remainder `a - floor(a / b) * b` with the sign of the divisor, as `torch.remainder` and the `%` of
+ * Python.
+ *
+ * The integer remainder of a division by zero is `a`. Not defined for complex tensors and not differentiable.
+ */
 export const remainder = binary('remainder')
+/**
+ * Element-wise maximum of two real operands. A NaN in either operand gives NaN. Where both are equal, the gradient goes
+ * to `a`.
+ *
+ * @throws For complex tensors.
+ */
 export const maximum = binary('maximum')
+/**
+ * Element-wise minimum of two real operands. A NaN in either operand gives NaN. Where both are equal, the gradient goes
+ * to `a`.
+ *
+ * @throws For complex tensors.
+ */
 export const minimum = binary('minimum')
+/**
+ * Element-wise angle in rad of the points with ordinate `a` and abscissa `b`, in `(-pi, pi]`. Computed in `float32`.
+ *
+ * @throws For complex tensors.
+ */
 export const atan2 = binary('atan2')
+/** Element-wise `a == b` as `bool`. Complex values are equal if both parts are. */
 export const eq = binary('eq')
+/** Element-wise `a != b` as `bool`. */
 export const ne = binary('ne')
+/** Element-wise `a < b` as `bool`. Not defined for complex tensors. */
 export const lt = binary('lt')
+/** Element-wise `a <= b` as `bool`. Not defined for complex tensors. */
 export const le = binary('le')
+/** Element-wise `a > b` as `bool`. Not defined for complex tensors. */
 export const gt = (a: Operand, b: Operand): Tensor => lt(b, a)
+/** Element-wise `a >= b` as `bool`. Not defined for complex tensors. */
 export const ge = (a: Operand, b: Operand): Tensor => le(b, a)
+/** Element-wise logical and, as `bool`. Operands of other dtypes are true where they are not zero. */
 export const logicalAnd = binary('logicalAnd')
+/** Element-wise logical or, as `bool`. Operands of other dtypes are true where they are not zero. */
 export const logicalOr = binary('logicalOr')
-/** Complex tensor from real and imaginary part. */
+/**
+ * Complex tensor `a + i b` from real part `a` and imaginary part `b`, as `torch.complex`. Both are used as `float32`.
+ */
 export const complexFrom = binary('complexFrom')
-/** Complex tensor from magnitude and phase. */
+/**
+ * Complex tensor `a exp(i b)` from magnitude `a` and phase `b` in rad, as `torch.polar`. Both are used as `float32`.
+ */
 export const polar = binary('polar')
 
+/** Element-wise `-x`. Booleans are negated as `int32`. */
 export const neg = unary('neg')
+/** Element-wise absolute value. The magnitude of complex values, as `float32`. The gradient at zero is zero. */
 export const abs = unary('abs')
+/**
+ * Element-wise sign: -1, 0 or 1 for real values and `x / |x|`, or zero at zero, for complex ones, as `torch.sgn`. Not
+ * differentiable.
+ */
 export const sgn = unary('sgn')
+/** Element-wise exponential `e^x` of real or complex values. Integers are computed as `float32`. */
 export const exp = unary('exp')
+/** Element-wise `exp(x) - 1`, accurate for small `x`. Only for real values. */
 export const expm1 = unary('expm1')
+/** Element-wise natural logarithm, for complex values the principal branch. Integers are computed as `float32`. */
 export const log = unary('log')
+/** Element-wise `log(1 + x)`, accurate for small `x`. Only for real values. */
 export const log1p = unary('log1p')
+/** Element-wise square root, for complex values the principal root. Negative real values give NaN. */
 export const sqrt = unary('sqrt')
+/** Element-wise `x * x`, without conjugation for complex values. Integers stay integers. */
 export const square = unary('square')
+/** Element-wise `1 / x`. Integers are computed as `float32`. */
 export const reciprocal = unary('reciprocal')
+/** Element-wise sine of real or complex values in rad. */
 export const sin = unary('sin')
+/** Element-wise cosine of real or complex values in rad. */
 export const cos = unary('cos')
+/** Element-wise tangent of real values in rad. */
 export const tan = unary('tan')
+/** Element-wise inverse sine of real values, in rad. */
 export const asin = unary('asin')
+/** Element-wise inverse cosine of real values, in rad. */
 export const acos = unary('acos')
+/** Element-wise inverse tangent of real values, in rad. */
 export const atan = unary('atan')
+/** Element-wise hyperbolic sine of real values. */
 export const sinh = unary('sinh')
+/** Element-wise hyperbolic cosine of real values. */
 export const cosh = unary('cosh')
+/** Element-wise hyperbolic tangent of real values. */
 export const tanh = unary('tanh')
+/** Element-wise logistic function `1 / (1 + exp(-x))` of real values. */
 export const sigmoid = unary('sigmoid')
+/** Element-wise `max(x, 0)`. Not defined for complex tensors. The gradient at zero is zero. */
 export const relu = unary('relu')
+/**
+ * Element-wise error function `2 / sqrt(pi) * integral_0^x exp(-t^2) dt` of real values, by an approximation with an
+ * absolute error below `1.5e-7`.
+ */
 export const erf = unary('erf')
+/** Element-wise normalised sinc `sin(pi x) / (pi x)` of real values, one at zero, as `torch.sinc`. */
 export const sinc = unary('sinc')
+/** Element-wise largest integer not above `x`. The dtype is kept; integers are unchanged. Not differentiable. */
 export const floor = unary('floor')
+/** Element-wise smallest integer not below `x`. The dtype is kept; integers are unchanged. Not differentiable. */
 export const ceil = unary('ceil')
+/**
+ * Element-wise nearest integer, with halves rounded to the even one as in PyTorch. The dtype is kept. Not
+ * differentiable.
+ */
 export const round = unary('round')
+/** Whether each element is neither infinite nor NaN, as `bool`. For complex values both parts are tested. */
 export const isFinite = unary('isFinite')
+/** Whether each element is NaN, as `bool`. For complex values, whether either part is. */
 export const isNaN = unary('isNaN')
+/** Element-wise logical negation, as `bool`. Operands of other dtypes are true where they are not zero. */
 export const logicalNot = unary('logicalNot')
+/**
+ * Element-wise phase in rad, as `float32`: `atan2(im, re)` for complex values, `pi` for negative real values and zero
+ * for the other real values.
+ */
 export const angle = unary('angle')
-/** Real part. A view for real tensors. */
+/** Real part, as `float32` for a complex tensor. A real tensor is returned as it is. */
 export const realPart = (x: Tensor): Tensor => (isComplex(x.dtype) ? map('real', x) : x)
+/** Imaginary part, as `float32` for a complex tensor. For a real tensor zeros of its dtype. */
 export const imagPart = unary('imag')
 
-/** Complex conjugate. Real tensors and scalars are returned as they are. */
+/** Complex conjugate. Real tensors and scalars are returned as they are, not as a copy. */
 export function conj<T extends Operand>(x: T): T {
   if (x instanceof Complex) return x.conj() as T
   if (x instanceof Tensor && isComplex(x.dtype)) return map('conj', x) as T
   return x
 }
 
+/**
+ * Element-wise power `x ^ exponent` with broadcasting.
+ *
+ * Computed in `float32` or `complex64`, also for integers, except that the exponent `2` of a tensor is `square` and
+ * keeps its dtype. A negative real base gives NaN unless the exponent is an integer. For complex operands the principal
+ * value `exp(exponent * log(x))`, with `0 ^ 0 = 1`.
+ *
+ * @param x - Base.
+ * @param exponent - Exponent.
+ */
 export function pow(x: Operand, exponent: Operand): Tensor {
   if (exponent === 2 && x instanceof Tensor) return square(x)
   return map('pow', x, exponent)
 }
 
+/**
+ * Element-wise selection `condition ? a : b` with broadcasting, as `torch.where` with three arguments.
+ *
+ * @param condition - Selects `a` where it is true or, for other dtypes than `bool`, not zero.
+ * @param a - Values where the condition holds.
+ * @param b - Values elsewhere. `a` and `b` are promoted to a common dtype.
+ * @returns The selected values. The gradient goes to the selected operand.
+ */
 export const where = (condition: Operand, a: Operand, b: Operand): Tensor => map('where', condition, a, b)
+/**
+ * Limit the values of a real tensor to `[min, max]`, as `torch.clamp`.
+ *
+ * A NaN stays NaN. The dtype is kept, so the bounds of an integer tensor should be integers. The gradient is one for
+ * elements inside of the bounds, including those on a bound, and zero outside.
+ *
+ * @param x - Real tensor.
+ * @param min - Lower bound, none if omitted.
+ * @param max - Upper bound, none if omitted.
+ * @throws For complex tensors.
+ */
 export function clamp(x: Tensor, min?: number, max?: number): Tensor {
   if (isFloating(x.dtype)) return map('clamp', x, min ?? -Infinity, max ?? Infinity)
   // an omitted bound must not turn integers into floats
@@ -463,9 +629,19 @@ export function clamp(x: Tensor, min?: number, max?: number): Tensor {
   return max === undefined ? low : minimum(low, max)
 }
 
+/** Names of the cast kernels that were added to `specs`, by target dtype. */
 const castSpecs = new Map<DType, string>()
 
-/** Convert to `dtype`. Complex to real keeps the real part. */
+/**
+ * Convert to `dtype`.
+ *
+ * Complex to real keeps the real part, float to integer truncates towards zero and any dtype to `bool` is true where
+ * the value, for complex values its real part, is not zero. A tensor that has the dtype already is returned as it is.
+ * Differentiable if `dtype` is `float32` or `complex64`.
+ *
+ * @param x - Tensor to convert.
+ * @param dtype - Target dtype.
+ */
 export function cast(x: Tensor, dtype: DType): Tensor {
   if (x.dtype === dtype) return x
   let name = castSpecs.get(dtype)
@@ -482,6 +658,7 @@ export function cast(x: Tensor, dtype: DType): Tensor {
   return map(name, x)
 }
 
-/** Copy into a new tensor that is contiguous in memory. */
+/** Copy into a new tensor that is contiguous in memory. Differentiable. */
 export const copy = unary('copy')
+/** `x` itself if it is contiguous in memory, a contiguous copy otherwise. See `Tensor.isContiguous`. */
 export const contiguous = (x: Tensor): Tensor => (x.isContiguous ? x : copy(x))

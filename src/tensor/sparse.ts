@@ -6,10 +6,13 @@ import { META_INPUTS, PRELUDE, stridedMeta, stridedPositions } from './map.ts'
 import { MAX_RANK, Tensor, keepCreated, record, tensor, tidy } from './tensor.ts'
 import { normalizeDim } from './views.ts'
 
+/** Row or column numbers on the host. */
 type Indices = Int32Array | readonly number[]
 
+/** Index of the parameters of the kernel in its meta buffer. */
 const EXTRA = META_INPUTS + MAX_RANK + 1
 
+/** The dtypes of matrix and vectors. */
 const FLOATING: DType[] = ['float32', 'complex64']
 /** Sum over the entries of the row of each output element, for a matrix and vectors of the given dtypes. */
 const kernel = defineKernels('sparse', product(FLOATING, FLOATING), (matrix: DType, x: DType) => {
@@ -39,7 +42,9 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<${wgslType(x)}>;
  * is also the derivative of the product, uses a second compressed layout that is built on first use.
  */
 export class SparseMatrix {
+  /** Number of rows and columns. */
   readonly shape: readonly [rows: number, columns: number]
+  /** Element type of the values. */
   readonly dtype: 'float32' | 'complex64'
   /** Where the entries of each row start, shape `(rows + 1)`. */
   readonly rowStart: Tensor
@@ -47,12 +52,21 @@ export class SparseMatrix {
   readonly columns: Tensor
   /** Value of each entry, ordered by row. */
   readonly values: Tensor
+  /** Row, column and value of the entries on the host, ordered by row. */
   private readonly entries: [rows: Int32Array, columns: Int32Array, values: Float32Array]
+  /** The adjoint matrix, once it was asked for. */
   private adjointMatrix?: SparseMatrix
 
   /**
-   * Create the matrix from the row, column and value of each entry. Entries at the same position are summed.
-   * The values of a complex matrix are interleaved (re, im) pairs.
+   * Create the matrix from the row, column and value of each entry, in any order. Entries at the same position are
+   * summed in the product.
+   *
+   * @param rows - Row of each entry.
+   * @param columns - Column of each entry.
+   * @param values - Value of each entry. The values of a complex matrix are interleaved (re, im) pairs.
+   * @param shape - Number of rows and columns.
+   * @param dtype - Element type of the values.
+   * @throws If `rows`, `columns` and `values` do not have the same number of entries.
    */
   constructor(rows: Indices, columns: Indices, values: Float32Array | readonly number[], shape: readonly [number, number], dtype: 'float32' | 'complex64' = 'float32') {
     const width = isComplex(dtype) ? 2 : 1
@@ -81,7 +95,7 @@ export class SparseMatrix {
     return this.entries[0].length
   }
 
-  /** The adjoint (conjugate transposed) matrix. */
+  /** The adjoint (conjugate transposed) matrix. It is built on first use and kept. */
   get H(): SparseMatrix {
     if (!this.adjointMatrix) {
       const [rows, columns, values] = this.entries
@@ -93,8 +107,13 @@ export class SparseMatrix {
   }
 
   /**
-   * Product of the matrix with the vectors along dimension `dim` of `x`, which changes the size of that dimension
-   * from `columns` to `rows`. Differentiable with respect to `x`.
+   * Product of the matrix with the vectors along dimension `dim` of `x`, which changes the size of that dimension from
+   * `columns` to `rows`. Differentiable with respect to `x`.
+   *
+   * @param x - Tensor with vectors of size `columns` along `dim`. Integers are used as `float32`.
+   * @param dim - Dimension of the vectors.
+   * @returns The products, with the promoted dtype of matrix and `x`.
+   * @throws If the size of `x` along `dim` is not the number of columns.
    */
   matvec(x: Tensor, dim = -1): Tensor {
     if (!isFloating(x.dtype)) return tidy(() => this.matvec(x.cast('float32'), dim))

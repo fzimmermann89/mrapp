@@ -3,7 +3,9 @@ import { defineKernels, kernelHead, perDevice, run } from '../backend/device.ts'
 import { MAX_RANK, META_INPUTS, SparseMatrix, Tensor, isComplex, keep, stridedMeta, stridedPositions, tensor, where } from '../tensor/index.ts'
 import { normalizeIndices } from './reshape.ts'
 
+/** Index of the parameters of the kernel in its meta buffer. */
 const EXTRA = META_INPUTS + MAX_RANK + 1
+/** Binary search of each element of `X` among the `M[EXTRA + 1]` increasing values of `S` that start at `M[EXTRA]`. */
 const kernel = defineKernels(
   'searchsorted',
   [[]],
@@ -32,15 +34,25 @@ function searchsorted(sorted: Tensor, x: Tensor): Tensor {
   return out
 }
 
+/** Sample points or values: a 1D tensor or an array on the host. */
 type Samples = Tensor | Float32Array | readonly number[]
 
 /**
- * One-dimensional linear interpolation for increasing sample points, as `numpy.interp`.
+ * One-dimensional linear interpolation for monotonically increasing sample points, as `numpy.interp`.
  *
- * Evaluates the function with the values `fp` at the points `xp` (both 1D and of the same length) at the
- * coordinates `x`. Outside of the points the result is `fp[0]` and `fp[-1]`, or `left` and `right` if given.
- * Points given as host arrays are sorted if needed; points given as a tensor have to be strictly increasing.
- * Returns the shape of `x`.
+ * Evaluates the function at the given coordinates `x` based on the known points `(xp, fp)`. Out-of-bounds values
+ * default to `fp[0]` and `fp[-1]`; custom fill values can be provided. Differentiable with respect to `fp`, and with
+ * respect to `x` inside of the points.
+ *
+ * @param x - The x-coordinates at which to evaluate the interpolated values.
+ * @param xp - 1D x-coordinates of the data points. Host arrays are sorted if needed; a tensor has to be strictly
+ *   increasing, which is not checked.
+ * @param fp - 1D y-coordinates matching the length of `xp`. A tensor if `xp` is one, a host array otherwise.
+ * @param options.left - Fill value for `x < xp[0]`. By default `fp[0]`.
+ * @param options.right - Fill value for `x > xp[-1]`. By default `fp[-1]`.
+ * @returns The interpolated values, of the shape of `x`.
+ * @throws If `xp` and `fp` are not both tensors or both host arrays, not 1D or of different lengths, or if host points
+ *   repeat.
  */
 export function interp(x: Tensor, xp: Samples, fp: Samples, options: { left?: number; right?: number } = {}): Tensor {
   if (!(xp instanceof Tensor) || !(fp instanceof Tensor)) {
@@ -67,11 +79,28 @@ export function interp(x: Tensor, xp: Samples, fp: Samples, options: { left?: nu
   return y
 }
 
+/**
+ * Interpolation mode of `interpolate`: the value of the nearest lower source element (`'nearest'`), linear and cubic
+ * interpolation, or the mean over the source elements that an output element covers (`'area'`). `'linear'` and
+ * `'cubic'` stand for the bi- and trilinear and the bicubic mode of PyTorch for any number of dimensions.
+ */
 export type InterpolateMode = 'nearest' | 'linear' | 'area' | 'cubic'
 
+/** The matrices of `resizeMatrix` by mode, sizes and alignment. */
 const matrices = perDevice(() => new Map<string, SparseMatrix>())
 
-/** Matrix that resizes a dimension from `n` to `size` elements, with the conventions of `torch.nn.functional.interpolate`. */
+/**
+ * Sparse matrix `(size, n)` that resizes a dimension from `n` to `size` elements, with the conventions of
+ * `torch.nn.functional.interpolate`: source positions beyond the ends take the edge element, and cubic interpolation
+ * uses the convolution kernel with `A = -0.75`.
+ *
+ * @param mode - Interpolation mode.
+ * @param n - Size of the dimension.
+ * @param size - Size after resizing.
+ * @param alignCorners - Whether the centres of the first and last elements of input and output coincide. Otherwise
+ *   their outer edges do.
+ * @returns The matrix, which is cached and must not be disposed.
+ */
 export function resizeMatrix(mode: InterpolateMode, n: number, size: number, alignCorners: boolean): SparseMatrix {
   const key = `${mode}:${n}:${size}:${alignCorners}`
   let matrix = matrices().get(key)
@@ -108,10 +137,20 @@ export function resizeMatrix(mode: InterpolateMode, n: number, size: number, ali
 }
 
 /**
- * Interpolate `x` along the dimensions `dims` to the new `size`, as `torch.nn.functional.interpolate`.
+ * Interpolate the tensor `x` along the dimensions `dims` to the new `size`, as `torch.nn.functional.interpolate`.
  *
- * `size` and `dims` have the same length. `alignCorners` is only supported for the modes `linear` and `cubic`.
- * `area` needs one to three and `cubic` exactly two dimensions.
+ * All modes are separable, so one dimension is resized after the other by a sparse matrix. Complex tensors are
+ * interpolated as such; other dtypes as `float32`. Differentiable.
+ *
+ * @param x - Tensor to interpolate.
+ * @param size - New sizes of the dimensions `dims`.
+ * @param dims - Dimensions to interpolate over. Must have the same length as `size`.
+ * @param mode - Interpolation mode. `'area'` needs one to three and `'cubic'` exactly two dimensions.
+ * @param options.alignCorners - See `resizeMatrix`. Only supported for the modes `'linear'` and `'cubic'`, by default
+ *   false.
+ * @returns The interpolated tensor with the new size, or `x` itself if it has the size already.
+ * @throws If `size` and `dims` differ in length, or the mode does not support the number of dimensions or
+ *   `alignCorners`.
  */
 export function interpolate(
   x: Tensor,
@@ -138,8 +177,13 @@ export function interpolate(
 }
 
 /**
- * A function that applies `fn` to a low resolution version of its argument, with the dimensions `dims` reduced
- * to `size`, and returns the result interpolated back to the original size.
+ * Apply a function on a low-resolution version of a tensor and return the upsampled result.
+ *
+ * @param fn - Function to be applied on the low-resolution version of a tensor. It has to keep the sizes of `dims`.
+ * @param size - Low-resolution sizes of the dimensions `dims`.
+ * @param dims - Low-resolution dimensions. Must have the same length as `size`.
+ * @returns Function which downsamples its argument by linear interpolation, applies `fn` and upsamples the result to
+ *   the original size.
  */
 export function applyLowres(fn: (x: Tensor) => Tensor, size: readonly number[], dims: readonly number[]): (x: Tensor) => Tensor {
   return (x) =>

@@ -14,28 +14,42 @@ import { WASM } from './wasm.ts'
 /** Integers of a job record. The first eight belong to the queue: kernel, parts, finished parts. */
 export const JOB_INTS = 128
 const JOB_HEADER = 8
+/** Number of job records in the ring, a power of two. */
 const RING = 1024
 /** Control words: queued and finished jobs, the claim `job << 12 | part`, the job count `sync` waits for, a counter of such waits, and flags. */
 const [TAIL, DONE, CLAIM, WANT, SYNC, FAILED, STOP] = [0, 1, 2, 3, 4, 5, 6]
+/** Integers reserved for the control words. */
 const CONTROL_INTS = 16
+/** Bytes of scratch memory per thread. */
 const SCRATCH_BYTES = 1 << 16
+/** Number of times a thread looks at a word before it sleeps. */
 const SPIN = 4000
 
+/** An exported kernel: computes part `part` of `parts` of the job whose record is at the address `job`. */
 type Kernel = (job: number, part: number, parts: number) => void
+/** What the queue uses of a Web Worker or a worker thread of Node. */
 interface WorkerLike {
   postMessage(message: unknown): void
   terminate(): unknown
 }
 
+/** Index of the control words in the memory, in integers. */
 let control = 0
+/** Index of the first job record, in integers from `control`. */
 let ring = 0
+/** Number of jobs queued so far, modulo 2^32. */
 let tail = 0
+/** Names of the exported kernels; the position is the number of the kernel in a job record. */
 let names: string[] = []
 /** The kernels on the caller's thread, used when there is no pool. */
 let inline: Kernel[] | undefined
+/** The threads of the pool. */
 let workers: WorkerLike[] = []
+/** Message of the first thread that failed, which the next `sync` throws. */
 let failure: string | undefined
+/** The control words in shared memory, if there is a pool. */
 let waitable: Int32Array | undefined
+/** Number of threads of the pool. Zero if the kernels run on the caller's thread. */
 export let threads = 0
 
 /** Bytes at the start of the memory that the queue and `count` threads need after the `base` of the module. */
@@ -169,6 +183,7 @@ export async function start(memory: WebAssembly.Memory, base: number, count: num
   workers.forEach((worker, k) => worker.postMessage({ module, memory, control: base, ring, scratch: scratch(k + 1), thread: k, names, constants }))
 }
 
+/** Stop the threads of the pool. Queued jobs that have not started are dropped. */
 export function stop(): void {
   if (waitable) {
     Atomics.store(waitable, STOP, 1)
@@ -227,6 +242,7 @@ export function submit(at: number, count: number): void {
 
 /** Job counts that calls of `sync` wait for, in rising order. */
 const awaited: number[] = []
+/** Whether `target` jobs are finished. */
 const reached = (target: number): boolean => !waitable || ((Atomics.load(waitable, DONE) - target) | 0) >= 0
 
 /** Resolves when all jobs queued so far are finished. */

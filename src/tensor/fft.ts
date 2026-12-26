@@ -7,8 +7,11 @@ import { moveaxis, narrow, normalizeDim, pad } from './views.ts'
 /** Which direction is scaled by `1/n`: the inverse (`backward`), the forward, or both by `1/sqrt(n)` (`ortho`). */
 export type FFTNorm = 'backward' | 'ortho' | 'forward'
 
+/** A pass of the transform handles a power of two up to `2^MAX_RADIX_BITS`. */
 const MAX_RADIX_BITS = 7
+/** Tables of `twiddle` by length. */
 const twiddles = perDevice(() => new Map<number, Tensor>())
+/** Tensors of `chirp` by length, direction and shift. */
 const chirps = perDevice(() => new Map<string, [Tensor, Tensor, Tensor]>())
 
 /** Radices of the passes for length `n`: its odd prime factors up to 13, then as few powers of two up to 128 as possible. */
@@ -183,6 +186,7 @@ function bluestein(x: Tensor, dim: number, inverse: boolean, scale: number, shif
   })
 }
 
+/** Transform `x` as a complex tensor along each of `dims`, without recording a gradient. */
 function transformAll(x: Tensor, dims: number[], norm: FFTNorm, inverse: boolean, centered: boolean): Tensor {
   return noGrad(() => {
     let current = contiguous(cast(x, 'complex64'))
@@ -200,20 +204,42 @@ function transformAll(x: Tensor, dims: number[], norm: FFTNorm, inverse: boolean
   })
 }
 
+/** Normalisation of the adjoint transform. */
 const DUAL: Record<FFTNorm, FFTNorm> = { backward: 'forward', ortho: 'ortho', forward: 'backward' }
 
 /**
- * Discrete Fourier transform along `dims`, by default the last dimension.
+ * Discrete Fourier transform along `dims`, by default the last dimension, as `torch.fft.fftn`.
  *
- * With `centered` the origin and the zero frequency are in the centre of the dimensions:
- * `fftshift(fft(ifftshift(x)))` at no extra cost.
+ * `X[k] = sum_j x[j] exp(-2 pi i j k / n)` along each dimension of length `n`, scaled according to `norm`. Any length
+ * is supported: lengths with prime factors up to 13 by a mixed radix transform, others by the algorithm of Bluestein.
+ * The result is `complex64`; real input is converted. Differentiable.
+ *
+ * With `centered` the origin and the zero frequency are in the centre of the dimensions: `fftshift(fft(ifftshift(x)))`
+ * at no extra cost.
+ *
+ * @param x - Tensor to transform.
+ * @param dims - Dimensions to transform.
+ * @param norm - `'backward'` does not scale, `'forward'` scales by `1/n` and `'ortho'` by `1/sqrt(n)`, which makes the
+ *   transform unitary.
+ * @param centered - Whether index `n // 2` is the origin in both domains.
+ * @throws If a transformed dimension is empty.
  */
 export function fft(x: Tensor, dims: number | number[] = -1, norm: FFTNorm = 'backward', centered = false): Tensor {
   const axes = [dims].flat().map((d) => normalizeDim(d, x.rank))
   return record(transformAll(x, axes, norm, false, centered), [x], (g) => [ifft(g, axes, DUAL[norm], centered)], [])
 }
 
-/** Inverse discrete Fourier transform along `dims`, by default the last dimension. See `fft` for `centered`. */
+/**
+ * Inverse discrete Fourier transform along `dims`, by default the last dimension, as `torch.fft.ifftn`.
+ *
+ * `x[j] = sum_k X[k] exp(2 pi i j k / n)` along each dimension of length `n`, scaled according to `norm`. See `fft` for
+ * the lengths and for `centered`.
+ *
+ * @param x - Tensor to transform.
+ * @param dims - Dimensions to transform.
+ * @param norm - `'backward'` scales by `1/n`, `'forward'` does not scale and `'ortho'` scales by `1/sqrt(n)`.
+ * @param centered - Whether index `n // 2` is the origin in both domains.
+ */
 export function ifft(x: Tensor, dims: number | number[] = -1, norm: FFTNorm = 'backward', centered = false): Tensor {
   const axes = [dims].flat().map((d) => normalizeDim(d, x.rank))
   return record(transformAll(x, axes, norm, true, centered), [x], (g) => [fft(g, axes, DUAL[norm], centered)], [])

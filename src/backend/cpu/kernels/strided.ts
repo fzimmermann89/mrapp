@@ -11,12 +11,16 @@ import { BLOCK, SCRATCH, arg, partStart, scratch } from './runtime'
 
 const OP = 8
 const NIN = 9
+/** Position of the rank of the result in the arguments of a job. */
 export const RANK = 10
+/** Position of the number of elements of the result. */
 export const COUNT = 11
+/** Position of the first size of the shape of the result. */
 export const SHAPE = 12
 const SLOT = 24
 const SLOT_INTS = 16
 const CELLS = 104
+/** Position of the first parameter of the kernel, after the slots and the constants. */
 export const PARAMS = 120
 const CONSTANT = 16
 
@@ -31,12 +35,14 @@ function width(dtype: i32): usize {
   return dtype == 3 ? 8 : 4
 }
 
+/** Address of slot `k` in the record of the job. */
 // @ts-ignore: decorator
 @inline
 function slot(job: usize, k: i32): usize {
   return job + (<usize>(SLOT + SLOT_INTS * k) << 2)
 }
 
+/** Step in bytes of slot `k` along dimension `d`, zero for a negative `d`. */
 // @ts-ignore: decorator
 @inline
 export function step(job: usize, k: i32, d: i32): usize {

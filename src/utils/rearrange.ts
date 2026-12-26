@@ -1,12 +1,15 @@
 /** Reordering of tensor elements described by a pattern with named axes. */
 import type { Shape, Tensor } from '../tensor/index.ts'
 
+/** One dimension of a side of a pattern. */
 interface Group {
+  /** Names of the axes that the dimension consists of. None for an anonymous axis `1`. */
   axes: string[]
   /** Written in parentheses, i.e. the axes are flattened to one dimension. */
   composite: boolean
 }
 
+/** The dimensions of one side of a pattern. */
 function parse(side: string): Group[] {
   const groups: Group[] = []
   let open: Group | undefined
@@ -28,6 +31,7 @@ function parse(side: string): Group[] {
   return groups
 }
 
+/** The axes of each dimension of a side, with `...` replaced by the axes `ellipsis`. */
 const expandEllipsis = (groups: Group[], ellipsis: string[]): string[][] =>
   groups.flatMap((group) => {
     if (!group.composite && group.axes[0] === '...') return ellipsis.map((axis) => [axis])
@@ -37,10 +41,17 @@ const expandEllipsis = (groups: Group[], ellipsis: string[]): string[][] =>
 /**
  * Rearrange the dimensions of `x` as described by `pattern`, following `einops.rearrange`.
  *
- * A pattern such as `'batch (phase k1) k0 -> phase batch k1 k0'` names the dimensions of the input and of the
- * output. Axes in parentheses are flattened to one dimension, `...` stands for any number of dimensions and `1`
- * for a dimension of size one. `sizes` gives sizes of axes that cannot be inferred when a dimension is split.
- * `reshape` replaces the reshape that is used to split and join dimensions.
+ * A pattern such as `'batch (phase k1) k0 -> phase batch k1 k0'` names the dimensions of the input and of the output.
+ * Axes in parentheses are flattened to one dimension, `...` stands for any number of dimensions and `1` for a dimension
+ * of size one. Both sides have to use the same axes: this includes transposing, reshaping, squeezing and unsqueezing,
+ * but not repeating or reducing.
+ *
+ * @param x - Tensor to rearrange.
+ * @param pattern - The pattern, `input -> output`.
+ * @param sizes - Sizes of axes that cannot be inferred when a dimension is split.
+ * @param reshape - Replaces the reshape that is used to split and join dimensions.
+ * @returns The rearranged tensor, a view where no copy is needed.
+ * @throws If the pattern is malformed or does not match the shape of `x`.
  */
 export function rearrange(
   x: Tensor,

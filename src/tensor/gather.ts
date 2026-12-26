@@ -6,10 +6,13 @@ import { contract } from './reduce.ts'
 import { MAX_RANK, Tensor, keep, record, tensor } from './tensor.ts'
 import { arange, normalizeDim, reshape, unflatten, unsqueeze } from './views.ts'
 
+/** Integer positions along a dimension: a tensor of dtype `int32`, or values on the host. */
 export type Indices = Tensor | Int32Array | readonly number[]
 
+/** `indices` as an `int32` tensor. */
 const asIndexTensor = (indices: Indices): Tensor => (indices instanceof Tensor ? indices : tensor(Int32Array.from(indices)))
 
+/** `indices` as an array on the host. A tensor has to have been created from host data. */
 function hostIndices(indices: Indices): Int32Array {
   if (!(indices instanceof Tensor)) return Int32Array.from(indices)
   if (!indices.host) throw new Error('This operation needs indices that were created from host data')
@@ -17,10 +20,16 @@ function hostIndices(indices: Indices): Int32Array {
 }
 
 /**
- * Values of `x` at the positions `indices` along `dim`.
+ * Values of `x` at the positions `indices` along `dim`, as `torch.take_along_dim`:
+ * `out[..., j, ...] = x[..., indices[..., j, ...], ...]`.
  *
- * `indices` has the rank of `x` and broadcasts with it in all other dimensions. Negative indices count from
- * the end. Differentiable with respect to `x`.
+ * `indices` has the rank of `x` and broadcasts with it in all other dimensions. Negative indices count from the end;
+ * indices out of range are not checked. Differentiable with respect to `x`.
+ *
+ * @param x - Tensor to read from.
+ * @param indices - Positions along `dim`, as `int32`.
+ * @param dim - Dimension to index.
+ * @returns The values, with the size of `indices` along `dim`.
  */
 export function takeAlongDim(x: Tensor, indices: Tensor, dim: number): Tensor {
   const d = normalizeDim(dim, x.rank)
@@ -59,7 +68,16 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<${wgslType(x.dty
   )
 }
 
-/** The slices of `x` at `indices` along `dim`. Indices with more than one dimension add dimensions at `dim`. */
+/**
+ * The slices of `x` at `indices` along `dim`, as `torch.index_select`.
+ *
+ * Indices with more than one dimension replace `dim` by their dimensions, which PyTorch does not allow. Negative
+ * indices count from the end. Differentiable with respect to `x`; the adjoint is `indexAdd`.
+ *
+ * @param x - Tensor to read from.
+ * @param dim - Dimension to index.
+ * @param indices - Positions along `dim`.
+ */
 export function indexSelect(x: Tensor, dim: number, indices: Indices): Tensor {
   const d = normalizeDim(dim, x.rank)
   const index = asIndexTensor(indices)
@@ -71,9 +89,11 @@ export function indexSelect(x: Tensor, dim: number, indices: Indices): Tensor {
   return record(out, [x], (g) => [indexAdd(index.rank === 1 ? g : reshape(g, x.shape.with(d, index.size)), d, index, x.shape[d])], [index])
 }
 
+/** The tensors of `segment` by index array and target size. */
 const segments = perDevice(() => new WeakMap<Int32Array, Map<number, [Tensor, Tensor]>>())
 /** The last segments by the values of their indices, for callers that create the same index array again. */
 const recentSegments = perDevice(() => new Map<string, { indices: Int32Array; segment: [Tensor, Tensor] }>())
+/** Number of entries of `recentSegments`. */
 const MAX_RECENT = 16
 
 /** Positions of the source elements ordered by target index, and where each target starts in that order. */
@@ -104,8 +124,18 @@ function segment(indices: Int32Array, size: number): [order: Tensor, start: Tens
 }
 
 /**
- * Sum the slices of `source` along `dim` into a tensor of `size` along `dim`: slice `j` is added to slice
- * `indices[j]`. Adjoint of `indexSelect`. The indices have to be known on the host.
+ * Sum the slices of `source` along `dim` into a tensor of `size` along `dim`: slice `j` is added to slice `indices[j]`
+ * of zeros. Adjoint of `indexSelect`.
+ *
+ * Indices may repeat, and their slices add up. The indices have to be known on the host: an array, or a tensor created
+ * from host data. Differentiable with respect to `source`.
+ *
+ * @param source - Tensor whose slices are summed.
+ * @param dim - Dimension of the slices.
+ * @param indices - Target position of each slice of `source`, one-dimensional. Negative positions count from the end.
+ * @param size - Size of the result along `dim`.
+ * @throws If the number of indices is not the size of `source` along `dim`, or if a tensor of indices was not created
+ *   from host data.
  */
 export function indexAdd(source: Tensor, dim: number, indices: Indices, size: number): Tensor {
   const d = normalizeDim(dim, source.rank)

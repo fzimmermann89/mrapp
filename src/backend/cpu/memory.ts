@@ -2,37 +2,53 @@
 
 /** A piece of the memory. Tensors and their views share one through `Storage`. */
 export class Block {
+  /** Address of the first byte in the memory. */
   readonly pointer: number
+  /** Number of bytes, a multiple of 64. */
   readonly size: number
   /** Number of the last queued job that reads or writes the block. */
   job = 0
   /** The memory that the block is a piece of. */
   readonly session = sessions
+  /**
+   * @param pointer - Address of the first byte.
+   * @param size - Number of bytes.
+   */
   constructor(pointer: number, size: number) {
     this.pointer = pointer
     this.size = size
   }
 }
 
+/** Bytes of a page of WebAssembly memory. */
 const PAGE = 1 << 16
 /** Number of memories created so far. Tensors of an earlier one may still be released. */
 let sessions = 0
+/** Blocks start and end at multiples of this many bytes. */
 const ALIGNMENT = 64
+/** The memory of the running backend. */
 let memory: WebAssembly.Memory | undefined
 /** End of the memory handed out so far. */
 let top = 0
 /** Released blocks by size, and all of them with the longest unused first. */
 const bins = new Map<number, Block[]>()
+/** All released blocks, the longest unused first. */
 const idle = new Set<Block>()
+/** Bytes of the blocks in the bins. */
 let pooledBytes = 0
+/** Default of the bytes that the bins may hold. */
 const POOL_LIMIT = 1 << 30
+/** Bytes that the bins may hold. */
 let poolLimit = POOL_LIMIT
 /** Free memory that left the bins, as `[pointer, size]` sorted by pointer with neighbours merged. */
 const gaps: [number, number][] = []
 /** Number of the last job that uses memory of `gaps`. */
 let gapsJob = 0
+/** The view of `asInts`. */
 let ints: Int32Array = new Int32Array(0)
+/** The view of `asFloats`. */
 let floats: Float32Array = new Float32Array(0)
+/** Statistics: bytes of all blocks of tensors and of the pool, their peak, and the number of kernels run. */
 export const counters = { allocatedBytes: 0, peakBytes: 0, kernels: 0 }
 
 /**
@@ -54,6 +70,7 @@ export function create(shared: boolean, reserved: number, limit = POOL_LIMIT): W
   }
 }
 
+/** Forget the memory and all blocks. Blocks of the memory that are released later are ignored. */
 export function destroy(): void {
   memory = undefined
   bins.clear()
@@ -61,6 +78,7 @@ export function destroy(): void {
   gaps.length = top = pooledBytes = gapsJob = counters.allocatedBytes = 0
 }
 
+/** Bytes of the released blocks that are kept for reuse. */
 export const pooled = (): number => pooledBytes
 
 /** The memory as 32 bit integers. The view is renewed when the memory has grown. */
@@ -69,6 +87,7 @@ export function asInts(): Int32Array {
   return ints
 }
 
+/** The memory as 32 bit floats. The view is renewed when the memory has grown. */
 export function asFloats(): Float32Array {
   if (floats.buffer !== memory!.buffer) floats = new Float32Array(memory!.buffer)
   return floats

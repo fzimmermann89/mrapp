@@ -14,6 +14,7 @@ import * as queue from './queue.ts'
 import { TRANSLATED } from './wasm.ts'
 
 export { Block }
+/** Options of the CPU backend. */
 export interface CpuOptions {
   /** Number of threads. Defaults to half of the logical processors, at most 16. Zero runs the kernels on the calling thread. */
   threads?: number
@@ -23,9 +24,11 @@ export interface CpuOptions {
 
 /** Bytes that the data of the WebAssembly module may use at the start of the memory. */
 const MODULE_BYTES = 1 << 16
+/** The kernels that are written by hand, by the first part of their key. */
 const kernels: Record<string, Handler> = { ...handlers, fft, nufft }
 /** The kernel of each key that was run. */
 const routes = new Map<string, Handler>()
+/** The running backend. */
 let session: { threads: number } | undefined
 
 /** Start the backend. Threads need shared memory: without it, the kernels run on the calling thread. */
@@ -41,6 +44,7 @@ export async function init(options: CpuOptions = {}): Promise<void> {
 /** The running backend, a new object after each `init`, or undefined. */
 export const active = (): { threads: number } | undefined => session
 
+/** Stop the threads and drop the memory with all tensors in it. */
 export function destroy(): void {
   queue.stop()
   memory.destroy()
@@ -49,7 +53,9 @@ export function destroy(): void {
   session = undefined
 }
 
+/** A block of at least `bytes` bytes, from the pool if it has one of the size. */
 export const acquire = (bytes: number): Block => memory.acquire(bytes)
+/** Return a block to the pool. */
 export const release = (block: Block): void => memory.release(block)
 
 export { upload }
@@ -60,6 +66,7 @@ export async function view(block: Block, byteOffset: number, bytes: number): Pro
   return new Uint8Array(memory.asInts().buffer, block.pointer + byteOffset, bytes)
 }
 
+/** A copy of `bytes` bytes of a block from `byteOffset` on, once all queued kernels have run. */
 export const download = async (block: Block, byteOffset: number, bytes: number): Promise<ArrayBuffer> => (await view(block, byteOffset, bytes)).slice().buffer
 
 /** Resolves when all queued kernels have run. */
@@ -82,6 +89,10 @@ export function run(key: string, meta: Int32Array, blocks: Block[], count: numbe
   memory.counters.kernels++
 }
 
+/**
+ * Bytes of the blocks of all tensors and of the pool, their peak, and the number of kernels run. `reset` starts the
+ * peak and the count anew.
+ */
 export function statistics(reset: boolean): typeof memory.counters & { pooledBytes: number } {
   const result = { ...memory.counters, pooledBytes: memory.pooled() }
   if (reset) Object.assign(memory.counters, { peakBytes: memory.counters.allocatedBytes, kernels: 0 })

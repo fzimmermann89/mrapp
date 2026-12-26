@@ -7,8 +7,10 @@ import { MAX_RANK, Tensor, record, sizeOf, tensor } from './tensor.ts'
 import type { Shape } from './tensor.ts'
 import { expand, normalizeDim, pad, permute, reshape } from './views.ts'
 
+/** The reductions of the kernel `reduceProduct`. */
 type Reduction = 'sum' | 'prod' | 'max' | 'min' | 'argmax' | 'argmin'
 
+/** Names of the inputs in the WGSL of a kernel. */
 const NAMES = ['a', 'b', 'c', 'd']
 /** Number of elements one GPU thread reduces. Longer reductions take several passes. */
 const CHUNK = 128
@@ -17,8 +19,12 @@ const CHUNK = 128
  * lowest integer, so the kernel reads them from the meta buffer at `M[start]`.
  */
 const LOWEST: Record<string, number> = { float32: -Infinity, int32: -(2 ** 31), bool: 0 }
+/** Start of `min`, as `LOWEST` is for `max`. */
 const HIGHEST: Record<string, number> = { float32: Infinity, int32: 2 ** 31 - 1, bool: 1 }
 
+/**
+ * WGSL of the start value and of the combination of the accumulator `acc` with the element `v`, for `op` on `dtype`.
+ */
 function reduction(op: Reduction, dtype: DType, start: number): { init: string; combine: string } {
   const one = wgslCast('1.0', 'float32', dtype)
   if (op === 'sum') return { init: `${wgslType(dtype)}()`, combine: 'acc + v' }
@@ -207,6 +213,10 @@ ${kernelHead(`${each((k) => `@group(0) @binding(${k + 1}) var<storage, read> A${
   return result
 }
 
+/**
+ * Reduce `x` over `dims` (all dimensions if undefined) with `op`. With `keepdim` the reduced dimensions stay with size
+ * one.
+ */
 function reduce(x: Tensor, op: Reduction, dims: number | number[] | undefined, keepdim: boolean): Tensor {
   const reduced = dims === undefined ? x.shape.map((_, d) => d) : [...new Set([dims].flat().map((d) => normalizeDim(d, x.rank)))]
   const kept = x.shape.map((_, d) => d).filter((d) => !reduced.includes(d))
@@ -228,22 +238,51 @@ function reduce(x: Tensor, op: Reduction, dims: number | number[] | undefined, k
   return result
 }
 
+/** Shape of `x` with the dimensions `dims` (all if undefined) set to one. */
 const keptShape = (x: Tensor, dims: number | number[] | undefined): number[] => {
   const reduced = dims === undefined ? x.shape.map((_, d) => d) : [dims].flat().map((d) => normalizeDim(d, x.rank))
   return x.shape.map((n, d) => (reduced.includes(d) ? 1 : n))
 }
 
-/** Sum over `dims`, by default over all dimensions. */
+/**
+ * Sum of the elements over `dims`, as `torch.sum`.
+ *
+ * Booleans are summed as `int32`; the other dtypes are kept. Long sums are added in chunks, which keeps the rounding
+ * error small.
+ *
+ * @param x - Tensor to reduce.
+ * @param dims - Dimensions to sum over, by default all.
+ * @param keepdim - Keep the summed dimensions with size one.
+ * @returns The sums, with the shape of `x` without the summed dimensions.
+ */
 export function sum(x: Tensor, dims?: number | number[], keepdim = false): Tensor {
   const input = x.dtype === 'bool' ? cast(x, 'int32') : x
   return record(reduce(input, 'sum', dims, keepdim), [x], (g) => [expand(reshape(g, keptShape(x, dims)), x.shape)], [])
 }
 
+/**
+ * Arithmetic mean of the elements over `dims`, as `torch.mean`.
+ *
+ * The result is `float32` or `complex64`; integers and booleans are averaged as `float32`.
+ *
+ * @param x - Tensor to reduce.
+ * @param dims - Dimensions to average over, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ */
 export function mean(x: Tensor, dims?: number | number[], keepdim = false): Tensor {
   const count = x.size / sizeOf(keptShape(x, dims))
   return div(sum(x, dims, keepdim), count)
 }
 
+/**
+ * Product of the elements over `dims`, as `torch.prod`.
+ *
+ * Differentiable, also where elements are zero.
+ *
+ * @param x - Tensor to reduce.
+ * @param dims - Dimensions to multiply over, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ */
 export function prod(x: Tensor, dims?: number | number[], keepdim = false): Tensor {
   return record(
     reduce(x, 'prod', dims, keepdim),
@@ -259,6 +298,7 @@ export function prod(x: Tensor, dims?: number | number[], keepdim = false): Tens
   )
 }
 
+/** `max` or `min` with its gradient. */
 function extremum(op: 'max' | 'min') {
   return (x: Tensor, dims?: number | number[], keepdim = false): Tensor => {
     const out = reduce(x, op, dims, keepdim)
@@ -271,35 +311,114 @@ function extremum(op: 'max' | 'min') {
   }
 }
 
-/** Largest value over `dims`. */
+/**
+ * Largest value over `dims`, as `torch.amax`.
+ *
+ * Returns the values only; `argmax` gives the positions. A NaN among the elements gives NaN. The gradient is divided
+ * evenly among the elements that share the maximum.
+ *
+ * @param x - Real tensor.
+ * @param dims - Dimensions to reduce, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ * @throws For complex tensors.
+ */
 export const max = extremum('max')
-/** Smallest value over `dims`. */
+/**
+ * Smallest value over `dims`, as `torch.amin`.
+ *
+ * Returns the values only; `argmin` gives the positions. A NaN among the elements gives NaN. The gradient is divided
+ * evenly among the elements that share the minimum.
+ *
+ * @param x - Real tensor.
+ * @param dims - Dimensions to reduce, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ * @throws For complex tensors.
+ */
 export const min = extremum('min')
 
+/**
+ * Whether any element over `dims` is true or not zero, as `bool`. By default over all dimensions. Of complex values the
+ * real part is tested.
+ */
 export const any = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => reduce(cast(x, 'bool'), 'max', dims, keepdim)
+/**
+ * Whether all elements over `dims` are true or not zero, as `bool`. By default over all dimensions. Of complex values
+ * the real part is tested.
+ */
 export const all = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => reduce(cast(x, 'bool'), 'min', dims, keepdim)
 
-/** Index of the largest value along `dim`. */
+/**
+ * Index of the largest value along `dim`, as `int32`.
+ *
+ * The first index among equal values. A NaN counts as larger than every number. Not differentiable.
+ *
+ * @param x - Real tensor.
+ * @param dim - Dimension to search along.
+ * @param keepdim - Keep the dimension with size one.
+ */
 export const argmax = (x: Tensor, dim: number, keepdim = false): Tensor => reduce(x, 'argmax', dim, keepdim)
-/** Index of the smallest value along `dim`. */
+/**
+ * Index of the smallest value along `dim`, as `int32`.
+ *
+ * The first index among equal values. A NaN counts as smaller than every number. Not differentiable.
+ *
+ * @param x - Real tensor.
+ * @param dim - Dimension to search along.
+ * @param keepdim - Keep the dimension with size one.
+ */
 export const argmin = (x: Tensor, dim: number, keepdim = false): Tensor => reduce(x, 'argmin', dim, keepdim)
 
-/** Euclidean norm over `dims`. */
+/**
+ * Euclidean norm `sqrt(sum(|x|^2))` over `dims`, by default over all dimensions, as `float32`.
+ *
+ * The gradient is not finite where the norm is zero; `utils.vectorNorm` has a zero gradient there.
+ *
+ * @param x - Real or complex tensor.
+ * @param dims - Dimensions to reduce, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ */
 export const norm = (x: Tensor, dims?: number | number[], keepdim = false): Tensor => sqrt(sum(square(abs(x)), dims, keepdim))
 
+/**
+ * Variance `sum(|x - mean(x)|^2) / (n - correction)` over `dims`, as `torch.var`. Real, also for complex tensors.
+ *
+ * @param x - Tensor to reduce.
+ * @param dims - Dimensions to reduce, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ * @param correction - Difference between the number of elements `n` and the divisor: 1 for the unbiased estimate of
+ *   Bessel, 0 for the variance of the sample.
+ */
 export function variance(x: Tensor, dims?: number | number[], keepdim = false, correction = 1): Tensor {
   const count = x.size / sizeOf(keptShape(x, dims))
   const centered = sub(x, mean(x, dims, true))
   return div(sum(square(abs(centered)), dims, keepdim), count - correction)
 }
 
+/**
+ * Standard deviation over `dims`, the square root of `variance`, as `torch.std`.
+ *
+ * @param x - Tensor to reduce.
+ * @param dims - Dimensions to reduce, by default all.
+ * @param keepdim - Keep the reduced dimensions with size one.
+ * @param correction - See `variance`.
+ */
 export const std = (x: Tensor, dims?: number | number[], keepdim = false, correction = 1): Tensor =>
   sqrt(variance(x, dims, keepdim, correction))
 
 /**
- * Contract `operands` whose dimensions are named by `labels` to the dimensions `output`.
+ * Contract `operands` whose dimensions are named by `labels` to the dimensions `output`: the sum over the labels
+ * missing from `output` of the product of the operands.
  *
- * Labels missing from `output` are summed. Dimensions of size one broadcast.
+ * Dimensions of size one broadcast. A label that is repeated within an operand takes its diagonal. Up to four operands
+ * are multiplied and summed by one kernel without an intermediate tensor; more are contracted from the left, two at a
+ * time. A product of two matrices is recognised and uses a tiled kernel on the GPU. Operands are not conjugated.
+ * Differentiable, except with respect to operands with a repeated label.
+ *
+ * @param labels - For each operand the label of each of its dimensions.
+ * @param output - Labels of the dimensions of the result, in order.
+ * @param operands - Tensors to contract. Booleans are used as `int32`.
+ * @returns The contraction, with the promoted dtype of the operands.
+ * @throws If labels and shapes do not match, or if an output label is not an input label.
  */
 export function contract(labels: string[][], output: string[], operands: Tensor[]): Tensor {
   if (operands.length > NAMES.length) {
@@ -349,6 +468,10 @@ export function contract(labels: string[][], output: string[], operands: Tensor[
   return record(out, operands, cotangents, operands)
 }
 
+/**
+ * The labels of one term of an einsum equation. An ellipsis becomes one label `...k` per dimension it covers, numbered
+ * from the last, if the `rank` of the operand is given.
+ */
 function parseTerm(term: string, rank: number | undefined, named: boolean): string[] {
   const tokens = named ? term.trim().split(/\s+/).filter(Boolean) : (term.trim().match(/\.\.\.|[A-Za-z]/g) ?? [])
   const dots = tokens.indexOf('...')
@@ -360,10 +483,17 @@ function parseTerm(term: string, rank: number | undefined, named: boolean): stri
 }
 
 /**
- * Einstein summation.
+ * Einstein summation, as `torch.einsum`: the sum over the labels missing from the output of the product of the
+ * operands.
  *
  * Accepts single letter labels, `einsum('ij,jk->ik', a, b)`, and named dimensions separated by spaces,
- * `einsum('coils z y x, coils z y x -> z y x', a, b)`. `...` stands for leading dimensions that broadcast.
+ * `einsum('coils z y x, coils z y x -> z y x', a, b)`. `...` stands for leading dimensions that broadcast. Unlike in
+ * PyTorch the output has to be given.
+ *
+ * @param equation - Terms of the operands separated by commas, `->`, and the term of the result.
+ * @param operands - One tensor per term. They are not conjugated.
+ * @returns The contraction, see `contract`.
+ * @throws If the equation has no `->`, or if its terms do not match the operands.
  */
 export function einsum(equation: string, ...operands: Tensor[]): Tensor {
   const [inputs, output] = equation.split('->')
@@ -377,14 +507,32 @@ export function einsum(equation: string, ...operands: Tensor[]): Tensor {
   return contract(labels, out, operands)
 }
 
-/** Matrix product over the last two dimensions, broadcasting the leading ones. */
+/**
+ * Matrix product `out[..., i, k] = sum_j a[..., i, j] * b[..., j, k]` over the last two dimensions, as `torch.matmul`
+ * for operands with at least two dimensions. The leading dimensions broadcast.
+ *
+ * @param a - Matrices of shape `(..., n, m)`.
+ * @param b - Matrices of shape `(..., m, k)`.
+ * @returns Matrices of shape `(..., n, k)`.
+ * @throws If an operand has fewer than two dimensions.
+ */
 export function matmul(a: Tensor, b: Tensor): Tensor {
   const batch = (x: Tensor): string[] => Array.from({ length: x.rank - 2 }, (_, d) => `...${x.rank - 2 - d}`)
   const out = (a.rank > b.rank ? batch(a) : batch(b)).concat(['i', 'k'])
   return contract([[...batch(a), 'i', 'j'], [...batch(b), 'j', 'k']], out, [a, b])
 }
 
-/** Sum of `conj(a) * b` over `dims`, by default over all dimensions. */
+/**
+ * Sum of `conj(a) * b` over `dims`, by default over all dimensions.
+ *
+ * Unlike `torch.vdot` the operands may have any shape and broadcast. Operands of the same rank are multiplied and
+ * summed by one kernel.
+ *
+ * @param a - First operand, which is conjugated.
+ * @param b - Second operand.
+ * @param dims - Dimensions to sum over, by default all.
+ * @param keepdim - Keep the summed dimensions with size one.
+ */
 export function vdot(a: Tensor, b: Tensor, dims?: number | number[], keepdim = false): Tensor {
   if (a.rank !== b.rank || keepdim) return sum(mulConj(b, a), dims, keepdim)
   // a single kernel multiplies and sums
@@ -393,7 +541,13 @@ export function vdot(a: Tensor, b: Tensor, dims?: number | number[], keepdim = f
   return contract([labels, labels], labels.filter((l) => !reduced.includes(l)), [conj(a), b])
 }
 
-/** Cumulative sum along `dim`. */
+/**
+ * Cumulative sum along `dim`, as `torch.cumsum`: element `i` is the sum of the elements `0` to `i`.
+ *
+ * @param x - Tensor to sum.
+ * @param dim - Dimension to sum along.
+ * @returns A tensor of the shape of `x`. Booleans are summed as `int32`.
+ */
 export function cumsum(x: Tensor, dim: number): Tensor {
   const d = normalizeDim(dim, x.rank)
   const still = x.shape.slice(d + 1).map((): [number, number] => [0, 0])

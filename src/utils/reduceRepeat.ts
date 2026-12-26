@@ -5,11 +5,15 @@ import { normalizeIndices } from './reshape.ts'
 /**
  * Replace dimensions along which all values are equal by singletons.
  *
- * Values count as equal if they differ by at most `tol`, for complex tensors in real and imaginary part; integers
- * and booleans are compared exactly. Only the
- * dimensions `dims` are considered, by default all. The values have to be read back to decide, so this is
- * asynchronous. Returns a copy if dimensions were reduced, as a view would keep the memory of `x` alive, and a view
- * if nothing was reduced or broadcasted dimensions remain.
+ * Values count as equal if they differ by at most `tol`, for complex tensors in real and imaginary part; integers and
+ * booleans are compared exactly. The values have to be read back to decide, so unlike the Python function this is
+ * asynchronous. Returns a copy if dimensions were reduced, as a view would keep the memory of `x` alive, and a view if
+ * nothing was reduced or broadcasted dimensions remain.
+ *
+ * @param x - Input tensor.
+ * @param tol - Tolerance.
+ * @param dims - Dimensions to try to reduce to singletons. By default all.
+ * @returns A tensor that broadcasts to `x`, with the same number of dimensions.
  */
 export async function reduceRepeat(x: Tensor, tol = 1e-6, dims?: readonly number[]): Promise<Tensor> {
   const candidates = dims === undefined ? x.shape.map((_, d) => d) : normalizeIndices(x.rank, dims, false)

@@ -2,6 +2,7 @@ import { Operator } from '../operators/Operator.ts'
 import { Complex, Tensor, cat, isComplex, tensor, tidyAsync } from '../tensor/index.ts'
 import type { DType, NestedArray, Scalar } from '../tensor/index.ts'
 
+/** `nan`, `inf` or `-inf`. */
 function nonFinite(value: number): string {
   if (Number.isNaN(value)) return 'nan'
   return value > 0 ? 'inf' : '-inf'
@@ -23,6 +24,7 @@ function general(value: number): string {
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed
 }
 
+/** A complex number as `re+imj` with three significant digits each. */
 const generalComplex = (re: number, im: number): string => `${general(re)}${im < 0 ? '-' : '+'}${general(Math.abs(im))}j`
 
 /** The values as strings of a common width as PyTorch prints them: four digits, scientific for wide ranges. */
@@ -66,10 +68,16 @@ function formatValues(values: number[], dtype: DType, edge: number, summarized: 
 }
 
 /**
- * Summary of shape and values of a tensor or an array of numbers, e.g. `Tensor<2, 4>, x ∈ [0, 7], μ=3.5, [0., 1.,  ..., 6., 7.]`.
+ * Summarize the values of a tensor or an array of numbers to a string, e.g.
+ * `Tensor<2, 4>, x ∈ [0, 7], μ=3.5, [0., 1.,  ..., 6., 7.]`.
  *
- * Constant values are reported as such. Range and mean are given and the values are abbreviated if there are more
- * than `summarizationThreshold` elements. Reads the values back once; integers are exact up to 2^24.
+ * Constant values are reported as such. Range and mean are given and the values are abbreviated to the first and last
+ * ones if there are more than `summarizationThreshold` elements; for complex values the range is that of the magnitude.
+ * Reads the values back once, so unlike the Python function this is asynchronous; integers are exact up to 2^24.
+ *
+ * @param value - The tensor or array to summarize.
+ * @param summarizationThreshold - The threshold of total elements triggering summarization.
+ * @returns A string summary of the shape and values.
  */
 export async function summarizeValues(value: Tensor | NestedArray<Scalar>[], summarizationThreshold = 6): Promise<string> {
   let head = 'Tensor:'
@@ -113,8 +121,15 @@ export async function summarizeValues(value: Tensor | NestedArray<Scalar>[], sum
 }
 
 /**
- * Human readable summary of an object: shape and values for tensors and arrays of numbers, `shortString()` where an
- * object has it, the class name for operators and the string conversion for everything else.
+ * Summarize an object to a human readable representation.
+ *
+ * - For tensors and arrays of numbers, a summary of shape and values is returned, see `summarizeValues`.
+ * - If the object has a method `shortString`, it is used.
+ * - For operators, only the class name is used.
+ * - For other objects, the string conversion is used.
+ *
+ * @param obj - The object to summarize.
+ * @returns The string summary.
  */
 export async function summarizeObject(obj: unknown): Promise<string> {
   if (obj instanceof Tensor) return summarizeValues(obj)

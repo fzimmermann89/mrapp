@@ -22,6 +22,7 @@ const MAX_WORK = 5e7
 const DISPATCH_WORK = 5e6
 /** Size from which `eigh` rotates all pairs of a matrix in parallel, where one thread per element is the fast way. */
 const PARALLEL_SIZE = 48
+/** Whether matrices of size `n` are diagonalised by the parallel Jacobi iteration. */
 const isParallel = (n: number): boolean => n >= PARALLEL_SIZE && backend() === 'gpu'
 /** Largest matrix size of the parallel Jacobi iteration. */
 const MAX_PARALLEL = 4096
@@ -112,6 +113,7 @@ function kernel(source: MatrixKernel, dtype: DType, tensors: Tensor[], params: n
   )
 }
 
+/** Reject matrices whose factorisation takes more than `MAX_WORK` inner loop iterations on one thread. */
 function guard(name: string, shape: Shape, work: number): void {
   if (work > MAX_WORK) throw new Error(`${name}: matrices of [${shape.slice(-2)}] need too much work for one GPU thread`)
 }
@@ -146,15 +148,18 @@ function jacobi(source: MatrixKernel, dtype: DType, tensors: Tensor[], sizes: nu
   state.dispose()
 }
 
+/** `x` as a floating tensor: integers and booleans become `float32`. */
 const floating = (x: Tensor): Tensor => (isFloating(x.dtype) ? x : cast(x, 'float32'))
 
 /** Contiguous copy of the values of `x`, broadcast to `shape`, that a kernel may overwrite. */
 const fresh = (x: Tensor, shape: Shape = x.shape, dtype: DType = x.dtype): Tensor => copy(expand(cast(x.detach(), dtype), shape))
 
+/** Reject matrices that are too large for the parallel Jacobi iteration. */
 function limit(name: string, n: number): void {
   if (n > MAX_PARALLEL) throw new Error(`${name}: matrices of size ${n} are too large, the limit is ${MAX_PARALLEL}`)
 }
 
+/** Size `n` of the square matrices `x [..., n, n]`, or an error naming the function `name`. */
 function squareSize(x: Tensor, name: string): number {
   const [m, n] = x.shape.slice(-2)
   if (x.rank < 2 || m !== n) throw new Error(`${name} needs square matrices, got shape [${x.shape}]`)
@@ -176,6 +181,10 @@ function magnitude(x: Tensor): Tensor {
   return where(largest.gt(0), largest, 1)
 }
 
+/**
+ * Cyclic Jacobi iteration of the Hermitian matrices `A` in place, one matrix per thread: the eigenvectors go to the
+ * columns of `V` and, in the last dispatch, the eigenvalues in ascending order to `W`.
+ */
 const EIGH = matrixKernel(
   'eigh',
   { A: 'T', V: 'T', W: 'f32', D: 'i32' },
@@ -347,12 +356,15 @@ function eighParallel(a: Tensor): [values: Tensor, vectors: Tensor] {
 
 /**
  * Eigenvalues `[..., n]`, ascending and real, and eigenvectors `[..., n, n]` in columns of the Hermitian matrices
- * `x [..., n, n]`. Only the lower triangle of `x` is used.
+ * `x [..., n, n]`, as `torch.linalg.eigh`. Only the lower triangle of `x` is used.
  *
- * Jacobi iteration: cyclic with one GPU thread per matrix for small matrices, and with all disjoint pairs of a
- * matrix rotated in parallel from size 48 on. Differentiable; as in PyTorch the gradient of the
- * eigenvectors is only defined for distinct eigenvalues and for functions that do not depend on the phase of the
- * eigenvectors.
+ * Jacobi iteration: cyclic with one GPU thread per matrix for small matrices, and with all disjoint pairs of a matrix
+ * rotated in parallel from size 48 on. Differentiable; as in PyTorch the gradient of the eigenvectors is only defined
+ * for distinct eigenvalues and for functions that do not depend on the phase of the eigenvectors.
+ *
+ * @param x - Hermitian matrices. Integers are used as `float32`.
+ * @returns The eigenvalues as `float32` and the eigenvectors `v` with `x v = v diag(eigenvalues)`.
+ * @throws If the matrices are not square or larger than 4096.
  */
 export function eigh(x: Tensor): [eigenvalues: Tensor, eigenvectors: Tensor] {
   const a = floating(x)
@@ -388,6 +400,11 @@ export function eigh(x: Tensor): [eigenvalues: Tensor, eigenvectors: Tensor] {
   return [values.add(quotients.sub(quotients.detach())), vectors]
 }
 
+/**
+ * One-sided Jacobi iteration on the columns of `U [m, n]`, one matrix per thread: the rotations are collected in `V`,
+ * and the last dispatch writes the singular values in descending order to `S` and normalises the columns of `U`. With
+ * the last parameter set to two, only columns of singular value zero are replaced.
+ */
 const SVD = matrixKernel(
   'svd',
   { U: 'T', V: 'T', S: 'f32', D: 'i32' },
@@ -511,13 +528,17 @@ function completed(u: Tensor, s: Tensor): Tensor {
 }
 
 /**
- * Reduced singular value decomposition `x = U diag(S) Vh` of `x [..., m, n]` with `k = min(m, n)`:
- * `U [..., m, k]`, `S [..., k]` real and descending, `Vh [..., k, n]`.
+ * Reduced singular value decomposition `x = U diag(S) Vh` of `x [..., m, n]` with `k = min(m, n)`: `U [..., m, k]`,
+ * `S [..., k]` real and descending, `Vh [..., k, n]`. As `torch.linalg.svd(x, full_matrices=False)`.
  *
- * One-sided Jacobi iteration. Matrices that are more than four times taller than wide (or wider than tall) are
- * first reduced to a square factor through the eigenvectors of their Gram matrix, and from size 48 on the
- * decomposition itself comes from these eigenvectors, which are found in parallel. In both cases singular values
- * below `1e-6` of the largest are returned as zero. Not differentiable.
+ * One-sided Jacobi iteration. Matrices that are more than four times taller than wide (or wider than tall) are first
+ * reduced to a square factor through the eigenvectors of their Gram matrix, and from size 48 on the decomposition
+ * itself comes from these eigenvectors, which are found in parallel. In both cases singular values below `1e-6` of the
+ * largest are returned as zero. Not differentiable.
+ *
+ * @param x - Matrices. Integers are used as `float32`.
+ * @returns `U` and `Vh` with orthonormal columns and rows, and `S` as `float32`.
+ * @throws If `x` has fewer than two dimensions, or `k` is larger than 4096.
  */
 export function svd(x: Tensor): [U: Tensor, S: Tensor, Vh: Tensor] {
   if (x.rank < 2) throw new Error(`svd needs matrices, got shape [${x.shape}]`)
@@ -575,7 +596,10 @@ export function svd(x: Tensor): [U: Tensor, S: Tensor, Vh: Tensor] {
   })
 }
 
-/** Singular values `[..., min(m, n)]` of `x [..., m, n]` in descending order. */
+/**
+ * Singular values `[..., min(m, n)]` of `x [..., m, n]` in descending order, as `float32`. See `svd`. Not
+ * differentiable.
+ */
 export const svdvals = (x: Tensor): Tensor => tidy(() => svd(x)[1])
 
 /** Singular values above `max(m, n)` times the float32 precision times the largest one. */
@@ -583,7 +607,12 @@ function significant(s: Tensor, shape: Shape): Tensor {
   return s.gt(s.max(-1, true).mul(Math.max(...shape.slice(-2)) * EPSILON))
 }
 
-/** Moore-Penrose pseudo inverse `[..., n, m]` of `x [..., m, n]`. */
+/**
+ * Moore-Penrose pseudo inverse `[..., n, m]` of `x [..., m, n]`, as `torch.linalg.pinv`.
+ *
+ * Computed from the singular value decomposition; singular values up to `max(m, n)` times the `float32` precision times
+ * the largest one are treated as zero. Not differentiable.
+ */
 export function pinv(x: Tensor): Tensor {
   return tidy(() => {
     const [u, s, vh] = svd(x)
@@ -592,10 +621,22 @@ export function pinv(x: Tensor): Tensor {
   })
 }
 
-/** Number of significant singular values `[...]` of `x [..., m, n]` as `int32`. */
+/**
+ * Number of significant singular values `[...]` of `x [..., m, n]` as `int32`, as `torch.linalg.matrix_rank`: those
+ * above `max(m, n)` times the `float32` precision times the largest one.
+ */
 export const matrixRank = (x: Tensor): Tensor => tidy(() => significant(svdvals(x), x.shape).cast('int32').sum(-1))
 
-/** Frobenius (`'fro'`), spectral (`2`) or nuclear (`'nuc'`) norm `[...]` of the matrices `x [..., m, n]`. */
+/**
+ * Frobenius (`'fro'`), spectral (`2`) or nuclear (`'nuc'`) norm `[...]` of the matrices `x [..., m, n]`, as
+ * `torch.linalg.matrix_norm`.
+ *
+ * The Frobenius norm is the root of the sum of the squared magnitudes, the spectral norm the largest singular value and
+ * the nuclear norm the sum of the singular values. Only the Frobenius norm is differentiable.
+ *
+ * @param x - Matrices.
+ * @param ord - Which norm.
+ */
 export function matrixNorm(x: Tensor, ord: 'fro' | 'nuc' | 2 = 'fro'): Tensor {
   if (ord === 'fro') return x.norm([-2, -1])
   if (ord === 2) return tidy(() => svdvals(x).max(-1))
@@ -603,9 +644,16 @@ export function matrixNorm(x: Tensor, ord: 'fro' | 'nuc' | 2 = 'fro'): Tensor {
   throw new Error(`Unknown matrix norm ${String(ord)}`)
 }
 
-/** Minimum norm solution `[..., n, k]` of the least squares problems `min ||a x - b||` with `a [..., m, n]`, `b [..., m, k]`. */
+/**
+ * Minimum norm solution `[..., n, k]` of the least squares problems `min ||a x - b||` with `a [..., m, n]`,
+ * `b [..., m, k]`, by the pseudo inverse of `a`. Differentiable with respect to `b` only.
+ */
 export const lstsq = (a: Tensor, b: Tensor): Tensor => tidy(() => matmul(pinv(a), b))
 
+/**
+ * Gaussian elimination with partial pivoting of `A [n, n]` in place, one matrix per thread: the right hand sides
+ * `X [n, k]` are replaced by the solutions and the determinant goes to `D`.
+ */
 const LU = matrixKernel(
   'lu',
   { A: 'T', X: 'T', D: 'T' },
@@ -673,8 +721,14 @@ function eliminate(a: Tensor, b: Tensor, name: string): [x: Tensor, det: Tensor]
 }
 
 /**
- * Solution `x [..., n, k]` of `a x = b` for square `a [..., n, n]` and `b [..., n, k]`. The leading dimensions
- * broadcast. Differentiable in `a` and `b`.
+ * Solution `x [..., n, k]` of `a x = b` for square `a [..., n, n]` and `b [..., n, k]`, as `torch.linalg.solve` with a
+ * matrix as right hand side. The leading dimensions broadcast. Differentiable in `a` and `b`.
+ *
+ * Gaussian elimination with partial pivoting. A singular `a` gives non-finite values and no error.
+ *
+ * @param a - Square matrices.
+ * @param b - Right hand sides, as columns.
+ * @throws If `a` is not square, `b` does not have `n` rows, or the matrices are too large for one thread.
  */
 export function solve(a: Tensor, b: Tensor): Tensor {
   const [x, det] = eliminate(a, b, 'solve')
@@ -685,16 +739,26 @@ export function solve(a: Tensor, b: Tensor): Tensor {
   })
 }
 
-/** Inverse of the square matrices `a [..., n, n]`. Differentiable. */
+/**
+ * Inverse of the square matrices `a [..., n, n]`, as `torch.linalg.inv`. Differentiable. A singular matrix gives
+ * non-finite values and no error.
+ */
 export const inv = (a: Tensor): Tensor => solve(a, eye(squareSize(a, 'inv'), floating(a).dtype))
 
-/** Determinant `[...]` of the square matrices `a [..., n, n]`. Differentiable where `a` is invertible. */
+/**
+ * Determinant `[...]` of the square matrices `a [..., n, n]`, as `torch.linalg.det`, from Gaussian elimination with
+ * partial pivoting. Differentiable where `a` is invertible.
+ */
 export function det(a: Tensor): Tensor {
   const [x, out] = eliminate(a, Tensor.empty([squareSize(a, 'det'), 0], floating(a).dtype), 'det')
   x.dispose()
   return record(out, [a], (g) => [g.mul(out.conj()).unsqueeze(-1).unsqueeze(-1).mul(adjoint(inv(a)))])
 }
 
+/**
+ * Cholesky factorisation of `A [n, n]` in place, one matrix per thread: the lower triangle becomes the factor and the
+ * upper triangle zero.
+ */
 const CHOLESKY = matrixKernel(
   'cholesky',
   { A: 'T' },
@@ -716,8 +780,9 @@ const CHOLESKY = matrixKernel(
 )
 
 /**
- * Lower triangular Cholesky factor `L [..., n, n]` with `a = L L^H` of Hermitian positive definite matrices.
- * Only the lower triangle of `a` is used. Not differentiable.
+ * Lower triangular Cholesky factor `L [..., n, n]` with `a = L L^H` of Hermitian positive definite matrices, as
+ * `torch.linalg.cholesky`. Only the lower triangle of `a` is used. A matrix that is not positive definite gives NaN and
+ * no error. Not differentiable.
  */
 export function cholesky(a: Tensor): Tensor {
   const n = squareSize(a, 'cholesky')
@@ -727,6 +792,10 @@ export function cholesky(a: Tensor): Tensor {
   return out
 }
 
+/**
+ * Forward or backward substitution, one matrix per thread: the right hand sides `X [n, k]` are replaced by the
+ * solutions of the triangular system with `A [n, n]`.
+ */
 const TRIANGULAR = matrixKernel(
   'triangular',
   { A: 'T', X: 'T' },
@@ -750,7 +819,11 @@ const TRIANGULAR = matrixKernel(
 
 /**
  * Solution `x [..., n, k]` of `a x = b` for upper or lower triangular `a [..., n, n]`; the other triangle of `a` is
- * ignored. The leading dimensions broadcast. Differentiable in `a` and `b`.
+ * ignored. The leading dimensions broadcast. Differentiable in `a` and `b`. As `torch.linalg.solve_triangular`.
+ *
+ * @param a - Triangular matrices.
+ * @param b - Right hand sides `[..., n, k]`.
+ * @param upper - Whether `a` is upper triangular.
  */
 export function solveTriangular(a: Tensor, b: Tensor, upper: boolean): Tensor {
   const n = squareSize(a, 'solveTriangular')
@@ -769,6 +842,10 @@ export function solveTriangular(a: Tensor, b: Tensor, upper: boolean): Tensor {
   })
 }
 
+/**
+ * Householder QR factorisation of `W [m, n]` in place, one matrix per thread: `R` is left in the upper triangle of `W`,
+ * the factors of the reflections go to `TAU` and the first `k` columns of the orthogonal matrix to `Q [m, k]`.
+ */
 const QR = matrixKernel(
   'qr',
   { W: 'T', TAU: 'T', Q: 'T' },
@@ -814,8 +891,8 @@ const QR = matrixKernel(
 )
 
 /**
- * Reduced QR decomposition `a = Q R` of `a [..., m, n]` with `k = min(m, n)`: `Q [..., m, k]` with orthonormal
- * columns and upper triangular `R [..., k, n]` with real diagonal.
+ * Reduced QR decomposition `a = Q R` of `a [..., m, n]` with `k = min(m, n)`: `Q [..., m, k]` with orthonormal columns
+ * and upper triangular `R [..., k, n]` with real diagonal. As `torch.linalg.qr`.
  *
  * Householder reflections with the conventions of LAPACK. Not differentiable.
  */
@@ -835,6 +912,10 @@ export function qr(a: Tensor): [Q: Tensor, R: Tensor] {
   return [q, r]
 }
 
+/**
+ * Matrix exponential of `A [n, n]` into `X`, one matrix per thread, with `P` as work memory: `A` is halved until its
+ * 1-norm is at most one, the Taylor polynomial is evaluated by the scheme of Horner and the result is squared as often.
+ */
 const EXP = matrixKernel(
   'exp',
   { A: 'T', X: 'T', P: 'T' },
@@ -873,8 +954,8 @@ const EXP = matrixKernel(
 )
 
 /**
- * Matrix exponential of the square matrices `a [..., n, n]`, by scaling and squaring of a Taylor polynomial.
- * Differentiable.
+ * Matrix exponential `sum_k a^k / k!` of the square matrices `a [..., n, n]`, by scaling and squaring of a Taylor
+ * polynomial of degree 12. As `torch.linalg.matrix_exp`. Differentiable.
  */
 export function matrixExp(a: Tensor): Tensor {
   const x = floating(a)
@@ -891,7 +972,14 @@ export function matrixExp(a: Tensor): Tensor {
   })
 }
 
-/** Cross product of the vectors of size three along `dim`. The other dimensions broadcast. */
+/**
+ * Cross product of the vectors of size three along `dim`, as `torch.linalg.cross`. The other dimensions broadcast.
+ *
+ * @param a - First vectors.
+ * @param b - Second vectors.
+ * @param dim - Dimension of the three components.
+ * @throws If the size along `dim` is not three.
+ */
 export function cross(a: Tensor, b: Tensor, dim = -1): Tensor {
   const [x, y] = broadcastTensors(a, b)
   const d = normalizeDim(dim, x.rank)
@@ -903,7 +991,10 @@ export function cross(a: Tensor, b: Tensor, dim = -1): Tensor {
   return stack([component(0), component(1), component(2)], d)
 }
 
-/** Kronecker product: dimension `d` of the result has size `a.shape[d] * b.shape[d]`, after aligning the ranks at the end. */
+/**
+ * Kronecker product, as `torch.kron`: dimension `d` of the result has size `a.shape[d] * b.shape[d]`, after aligning
+ * the ranks at the end. For matrices, block `(i, j)` of the result is `a[i, j] * b`.
+ */
 export function kron(a: Tensor, b: Tensor): Tensor {
   const rank = Math.max(a.rank, b.rank)
   const lead = (x: Tensor): number[] => [...new Array<number>(rank - x.rank).fill(1), ...x.shape]
@@ -912,10 +1003,16 @@ export function kron(a: Tensor, b: Tensor): Tensor {
   return reshape(outer, sa.map((n, d) => n * sb[d]))
 }
 
-/** Diagonal matrices `[..., n, n]` with the values `x [..., n]` on the diagonal. */
+/**
+ * Diagonal matrices `[..., n, n]` with the values `x [..., n]` on the diagonal and zeros elsewhere, as
+ * `torch.diag_embed`.
+ */
 export const diagEmbed = (x: Tensor): Tensor => x.unsqueeze(-1).mul(eye(x.shape.at(-1)!, x.dtype))
 
-/** The diagonals `[..., min(m, n)]` of the matrices `x [..., m, n]`, as a view. */
+/**
+ * The main diagonals `[..., min(m, n)]` of the matrices `x [..., m, n]`, as a view. As
+ * `torch.diagonal(x, dim1=-2, dim2=-1)`.
+ */
 export function diagonal(x: Tensor): Tensor {
   if (x.rank < 2) throw new Error(`diagonal needs matrices, got shape [${x.shape}]`)
   const [m, n] = x.shape.slice(-2)

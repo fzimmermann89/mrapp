@@ -3,10 +3,19 @@ import type { PadMode, Tensor } from '../tensor/index.ts'
 import { normalizeIndex } from './reshape.ts'
 
 /**
- * Change the shape of `data` by cropping or padding, preserving the fftshift centre at `size // 2`.
+ * Change the shape of `data` by center cropping or symmetric padding.
  *
- * `newShape` gives the sizes of the dimensions `dims`, or of the last dimensions if `dims` is not given.
- * `mode` is the padding mode and `value` the value of constant padding.
+ * The fftshift centre at `size // 2` of each dimension stays the centre: element `oldSize // 2` of the data ends up at
+ * `newSize // 2`.
+ *
+ * @param data - Data to pad or crop.
+ * @param newShape - Desired sizes of the dimensions `dims`.
+ * @param dims - Dimensions that `newShape` corresponds to. By default the last `newShape.length` dimensions.
+ * @param mode - Mode to use for padding.
+ * @param value - Value to use for constant padding.
+ * @returns Data padded or cropped to the shape, or `data` itself if it has the shape already.
+ * @throws If `newShape` has more entries than `data` has dimensions or not as many as `dims`, or if `dims` has repeated
+ *   values.
  */
 export function padOrCrop(data: Tensor, newShape: readonly number[], dims?: readonly number[], mode: PadMode = 'constant', value = 0): Tensor {
   if (newShape.length > data.rank) throw new Error('length of new shape should not exceed dimensions of data')

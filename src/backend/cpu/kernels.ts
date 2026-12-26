@@ -13,6 +13,7 @@ import type { Block } from './memory.ts'
 import { JOB_HEADER, finished, open, parts, runners, submit } from './queue.ts'
 import { MAPS, TRANSLATED } from './wasm.ts'
 
+/** The dtypes by their number in the arguments of a job. */
 const DTYPES: DType[] = ['bool', 'int32', 'float32', 'complex64']
 /** Layout of the meta buffer of `stridedMeta` in `tensor/map.ts`. */
 const MAX_RANK = 12
@@ -35,6 +36,7 @@ interface Operand {
   constant?: [re: number, im: number]
 }
 
+/** Error for a kernel that the CPU backend does not have. */
 const fail = (key: string): never => {
   throw new Error(`not implemented on the cpu backend: ${key}`)
 }
@@ -42,6 +44,7 @@ const fail = (key: string): never => {
 /** Number of the element-wise kernel `name` for inputs of `types`. */
 const mapOf = (name: string, types: DType[], key = `map:${name}:${types}`): number => (MAPS[`${name}:${types}`] ?? fail(key))[0]
 
+/** Number of elements of `shape`. */
 const product = (shape: number[]): number => shape.reduce((a, b) => a * b, 1)
 
 /** Operand `k` of a meta buffer of `stridedMeta` with `rank` dimensions. */
@@ -51,6 +54,7 @@ function operandOf(meta: Int32Array, k: number, rank: number, block: Block, stor
   return { block, offset: meta[base] * bytes, steps: Array.from(meta.subarray(base + 1, base + 1 + rank), (s) => s * bytes), stored, type }
 }
 
+/** Scalar operand `k` of a meta buffer of `stridedMeta`, as a constant of `type`. */
 function constantOf(meta: Int32Array, k: number, rank: number, type: DType): Operand {
   const base = META_INPUTS + META_SLOT * k
   const floats = new Float32Array(meta.buffer, meta.byteOffset + 4 * base, 2)
@@ -116,6 +120,10 @@ function strided(kernel: string, op: number, shape: number[], operands: Operand[
   submit(at, Math.min(count, pieces))
 }
 
+/**
+ * A kernel of the CPU backend, with the arguments of `run`: the key of the WebGPU kernel, its meta buffer, the blocks
+ * of its buffers, the number of elements and the work per element.
+ */
 type Handler = (key: string, meta: Int32Array, blocks: Block[], count: number, work: number) => void
 
 /**
@@ -324,6 +332,10 @@ export function upload(data: Float32Array | Int32Array | Uint32Array): Block {
   return block
 }
 
+/**
+ * The kernels that are written for the CPU backend, by the first part of the key of the WebGPU kernel. Kernels without
+ * an entry run as the translation of their WGSL.
+ */
 export const handlers: Record<string, Handler> = { map, assign, embed, take, indexAdd, reduce, conv, linalg }
 export { zero, GRAIN }
 export type { Handler }

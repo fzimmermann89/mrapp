@@ -75,6 +75,7 @@ function sumsComplex(sums: usize, block: usize, row: usize, x: usize, stride: us
   }
 }
 
+/** Part `part` of `parts` of a matrix product job: the rows `(..., i)` of the result in this part. */
 export function matmul(job: usize, part: i32, parts: i32): void {
   const rank = arg(job, RANK)
   const ni = arg(job, SHAPE + rank - 3)

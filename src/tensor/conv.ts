@@ -10,6 +10,7 @@ import { narrow, normalizeDim, pad, ones, permute, reshape, squeeze, unsqueeze }
 /** Padding of each spatial dimension: one width for both sides or `[before, after]`. A number holds for all. */
 export type ConvPadding = number | readonly (number | readonly [number, number])[]
 
+/** Options of `conv`, which describe where the kernel is applied. */
 export interface ConvOptions {
   /** Spatial dimensions of the input, in the order of the spatial dimensions of the kernel. By default the last ones. */
   dims?: readonly number[]
@@ -26,6 +27,7 @@ export interface ConvOptions {
   padding?: ConvPadding
 }
 
+/** Options of `convTranspose`: those of the convolution that is transposed, and the size of its input. */
 export interface ConvTransposeOptions extends ConvOptions {
   /**
    * Sizes of the result along `dims`, i.e. of the input of the convolution that is transposed.
@@ -34,6 +36,7 @@ export interface ConvTransposeOptions extends ConvOptions {
   outputSize?: readonly number[]
 }
 
+/** The options of a convolution with every entry given per spatial dimension. */
 interface Geometry {
   dims: number[]
   channelDim: number
@@ -43,6 +46,10 @@ interface Geometry {
   padding: [number, number][]
 }
 
+/**
+ * The options of a convolution of a tensor of `rank` dimensions with `kernel` of shape `(out, in, *size)`, with
+ * defaults filled in and dimensions normalised.
+ */
 function geometry(rank: number, kernel: Tensor, options: ConvOptions): Geometry {
   const size = kernel.shape.slice(2)
   const n = size.length
@@ -58,6 +65,10 @@ function geometry(rank: number, kernel: Tensor, options: ConvOptions): Geometry 
   return { dims, channelDim, size, stride: each(options.stride), dilation: each(options.dilation), padding }
 }
 
+/**
+ * Positions in the meta buffer of the kernel: the shape of the result, the step of the input position along each
+ * dimension of the result, and twelve entries per parameter of the spatial dimensions.
+ */
 const SHAPE = META_HEADER + 10
 const STEP = SHAPE + MAX_RANK
 const SPATIAL = STEP + MAX_RANK
@@ -178,11 +189,23 @@ function withChannel<O extends ConvOptions>(x: Tensor, kernel: Tensor, options: 
 }
 
 /**
- * N-dimensional cross-correlation of `x` with `kernel` along `dims`, as `torch.nn.functional.conv*d`.
+ * N-dimensional cross-correlation of `x` with `kernel` along `dims`, as `torch.nn.functional.conv*d`, for any number of
+ * spatial dimensions and with the channels along any dimension.
  *
  * `out[o, n] = sum_i sum_m kernel[o, i, m] * x[i, n * stride - padding + m * dilation]`, where the kernel is not
- * conjugated and values outside of `x` are zero. All dimensions of `x` other than `dims` and `channelDim` are
- * batch dimensions and keep their position. Differentiable with respect to `x` and `kernel`.
+ * conjugated and values outside of `x` are zero. All dimensions of `x` other than `dims` and `channelDim` are batch
+ * dimensions and keep their position. Differentiable with respect to `x` and `kernel`.
+ *
+ * There are no groups and no bias. If `x` and `kernel` are both integers the result is `int32`; otherwise it has the
+ * promoted floating dtype of `x` and `kernel`.
+ *
+ * @param x - Input.
+ * @param kernel - Kernel of shape `(out, in, *size)` if `options.channelDim` is given, and `(*size)` otherwise.
+ * @param options - Dimensions, stride, dilation and padding, see `ConvOptions`.
+ * @returns The result. Along each spatial dimension its size is
+ *   `floor((n + padding - dilation * (size - 1) - 1) / stride) + 1` with the total `padding` of both sides; with
+ *   `channelDim` that dimension has size `out`.
+ * @throws If the options do not fit the kernel, or the channels of `x` those of the kernel.
  */
 export function conv(x: Tensor, kernel: Tensor, options: ConvOptions = {}): Tensor {
   if (options.channelDim === undefined) return tidy(() => squeeze(conv(...withChannel(x, kernel, options)), 0))
@@ -208,8 +231,16 @@ export function conv(x: Tensor, kernel: Tensor, options: ConvOptions = {}): Tens
  * Transpose of `conv` with respect to its input, as `torch.nn.functional.conv_transpose*d`.
  *
  * `out[i, n] = sum_o sum_m kernel[o, i, m] * y[o, c]` over all `c` with `c * stride - padding + m * dilation = n`.
- * `kernel` and the options are those of the convolution; with `conj(kernel)` this is its adjoint. Differentiable
- * with respect to `y` and `kernel`.
+ * `kernel` and the options are those of the convolution; with `conj(kernel)` this is its adjoint. Note that PyTorch
+ * expects the kernel of a transposed convolution as `(in, out, *size)` of the transposed operation, which is the same
+ * layout. Differentiable with respect to `y` and `kernel`.
+ *
+ * @param y - Input, of the shape of a result of the convolution.
+ * @param kernel - Kernel of the convolution: `(out, in, *size)` if `options.channelDim` is given, and `(*size)`
+ *   otherwise.
+ * @param options - The options of the convolution, and `outputSize`.
+ * @returns The result, of the shape of an input of the convolution.
+ * @throws If the options do not fit the kernel, or the channels of `y` those of the kernel.
  */
 export function convTranspose(y: Tensor, kernel: Tensor, options: ConvTransposeOptions = {}): Tensor {
   if (options.channelDim === undefined) return tidy(() => squeeze(convTranspose(...withChannel(y, kernel, options)), 0))
@@ -230,8 +261,14 @@ export function convTranspose(y: Tensor, kernel: Tensor, options: ConvTransposeO
   ], [y, kernel])
 }
 
+/**
+ * How `padNd` fills new elements: with a constant (`'constant'`), periodically (`'circular'`), mirrored at the edge
+ * without repeating the edge element (`'reflect'`), or with the edge element (`'replicate'`). The names are those of
+ * `torch.nn.functional.pad`.
+ */
 export type PadMode = 'constant' | 'circular' | 'reflect' | 'replicate'
 
+/** Options of `padNd` and `adjointPadNd`. */
 export interface PadOptions {
   /** Dimensions to pad, one per entry of the widths. By default the last ones. */
   dims?: readonly number[]
@@ -253,13 +290,20 @@ function padSource(n: number, [before, after]: readonly [number, number], mode: 
   })
 }
 
+/** The dimensions that `count` widths refer to: `dims`, normalised, or the last `count` dimensions. */
 const padDims = (rank: number, count: number, dims?: readonly number[]): number[] =>
   (dims ?? Array.from({ length: count }, (_, k) => k - count)).map((d) => normalizeDim(d, rank))
 
 /**
  * Pad `x` by `widths[k] = [before, after]` elements along `dims[k]`. Negative widths crop.
  *
+ * Unlike `torch.nn.functional.pad`, the widths are listed in the order of `dims`, any number of dimensions can be
+ * padded in every mode, and `'reflect'` and `'circular'` may pad by more than the size of the dimension.
  * Differentiable; `adjointPadNd` is the adjoint.
+ *
+ * @param x - Tensor to pad.
+ * @param widths - Elements to add before and after each dimension.
+ * @param options - Dimensions, mode and constant value, see `PadOptions`.
  */
 export function padNd(x: Tensor, widths: readonly (readonly [number, number])[], options: PadOptions = {}): Tensor {
   const { mode = 'constant', value = 0 } = options
@@ -275,7 +319,14 @@ export function padNd(x: Tensor, widths: readonly (readonly [number, number])[],
   }, x)
 }
 
-/** Adjoint of `padNd`: crops zero padding and adds the other paddings to the elements they were copied from. */
+/**
+ * Adjoint of `padNd`: crops zero padding and adds the other paddings to the elements they were copied from.
+ *
+ * @param x - Tensor of the shape of a result of `padNd`.
+ * @param widths - The widths that were given to `padNd`.
+ * @param options - The options that were given to `padNd`. The constant value plays no role.
+ * @returns A tensor of the shape of the input of `padNd`.
+ */
 export function adjointPadNd(x: Tensor, widths: readonly (readonly [number, number])[], options: PadOptions = {}): Tensor {
   const { mode = 'constant' } = options
   const dims = padDims(x.rank, widths.length, options.dims)

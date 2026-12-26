@@ -4,13 +4,19 @@ import type { Block, CpuOptions } from './cpu/index.ts'
 
 export type { Block }
 
+/** Threads of a workgroup of the kernels that `kernelHead` declares. */
 const WORKGROUP = 256
+/**
+ * Largest number of workgroups in the first dimension of a dispatch. Kernels with more elements continue in the second.
+ */
 const MAX_ROW_GROUPS = 32768
+/** Usage of the buffers of tensors. */
 const USAGE = 0x80 | 0x04 | 0x08 // STORAGE | COPY_SRC | COPY_DST
 
 /** Whether this is Node and not a browser. The windows and workers of Electron are browsers, also with the modules of Node. */
 export const isNode = typeof process !== 'undefined' && process.versions?.node !== undefined && !['renderer', 'worker'].includes((process as { type?: string }).type ?? '')
 
+/** The WebGPU device, once `init` has created or received it. */
 let device: GPUDevice | undefined
 /** Held so that the WebGPU instance outlives `init`: Dawn frees it with this object. */
 let instance: GPU | undefined
@@ -19,12 +25,19 @@ const pool = new Map<number, GPUBuffer[]>()
 const idle = new Set<GPUBuffer>()
 /** The buffers of the current device. Tensors of a destroyed device may still be released. */
 let current = new WeakSet<GPUBuffer>()
+/** Bytes of the buffers in the pool. */
 let pooledBytes = 0
+/** Bytes that the pool may hold, see `CpuOptions.poolLimit`. */
 let poolLimit = 1 << 30
+/** Message of the first uncaptured error of the device, which the next `download` throws. */
 let failure: string | undefined
+/** Command encoder of the queued kernels, if there are any. */
 let encoder: GPUCommandEncoder | undefined
+/** The compute pass that collects the queued kernels. */
 let pass: GPUComputePassEncoder | undefined
+/** Number of kernels in the open pass. */
 let queued = 0
+/** Number of queued kernels after which the pass is submitted. */
 const MAX_QUEUED = 256
 /** Buffers that left the pool. They are destroyed after the passes that may still use them are submitted. */
 const doomed: GPUBuffer[] = []
@@ -37,7 +50,9 @@ let metaUsed = 0
 const metaOffset = new Uint32Array(1)
 /** Parts of the meta buffer start at multiples of the default `minStorageBufferOffsetAlignment`, which every device accepts. */
 const META_ALIGNMENT = 256
+/** Compiled kernels by signature. */
 const pipelines = new Map<string, GPUComputePipeline>()
+/** Bind group layouts by the access pattern of their buffers. */
 const layouts = new Map<string, GPUBindGroupLayout>()
 /** Bind groups of the meta buffer by the size of the part that a kernel sees. */
 const metaGroups = new Map<number, GPUBindGroup>()
@@ -52,20 +67,28 @@ interface Bound {
   alone: (GPUBindGroup | undefined)[]
   keys: string[]
 }
+/** The bind groups of each buffer. */
 const bound = new Map<GPUBuffer, Bound>()
+/** Bind groups of more than one buffer by access pattern and buffer numbers. */
 const shared = new Map<string, GPUBindGroup>()
+/** Number of shared bind groups after which the cache starts anew. */
 const MAX_SHARED = 1 << 14
+/** Number of buffers that got an id for the keys of `shared`. */
 let bufferCount = 0
 /** Pipeline and bind groups that the open pass has set last. */
 let setPipeline: GPUComputePipeline | undefined
 const setGroups: (GPUBindGroup | undefined)[] = []
+/** Mappable buffers for reading back, by size. */
 const staging = new Map<number, GPUBuffer[]>()
+/** Largest staging buffer that is kept. */
 const MAX_STAGING_BYTES = 1 << 16
+/** Statistics: bytes of all buffers of tensors and of the pool, their peak, and the number of kernels run. */
 const counters = { allocatedBytes: 0, peakBytes: 0, kernels: 0 }
 
 /** Memory of a tensor: a buffer of the WebGPU device or a block of the memory of the CPU backend. */
 export type Buffer = GPUBuffer | Block
 
+/** Options of `init`: the backend and its WebGPU device, and the threads and the pool of `CpuOptions`. */
 export interface InitOptions extends CpuOptions {
   /** Existing device to use. Its limits decide the largest tensor. */
   device?: GPUDevice
@@ -82,7 +105,14 @@ export interface InitOptions extends CpuOptions {
 /**
  * Start the backend. Must be awaited once before any tensor is created.
  *
- * Returns the WebGPU device, or undefined for the CPU backend.
+ * By default the kernels run on the WebGPU device with the highest performance: that of `navigator.gpu` in a browser,
+ * and of the `webgpu` npm package (Dawn) under Node. A running backend is kept: further calls return the same device,
+ * and while the CPU backend runs it stays, whatever `options.backend` says, until `destroy`. Asking for `'cpu'` while a
+ * device exists destroys the device and the tensors on it.
+ *
+ * @param options - Backend, device, threads and pool limit, see `InitOptions`.
+ * @returns The WebGPU device, or undefined for the CPU backend.
+ * @throws If WebGPU or the requested adapter is not available.
  */
 export async function init(options: InitOptions = {}): Promise<GPUDevice | undefined> {
   if (options.backend === 'cpu' && device) destroy()
@@ -121,7 +151,10 @@ export async function init(options: InitOptions = {}): Promise<GPUDevice | undef
   return device
 }
 
-/** Release the device and all pooled buffers. */
+/**
+ * Release the device, or the memory and threads of the CPU backend, with all pooled buffers and caches. Tensors of the
+ * backend become invalid; `init` starts a new one.
+ */
 export function destroy(): void {
   if (cpu.active()) return cpu.destroy()
   flush()
@@ -140,6 +173,11 @@ export function destroy(): void {
   failure = undefined
 }
 
+/**
+ * The WebGPU device of the backend, e.g. to share it with another library.
+ *
+ * @throws If `init` has not been awaited, or on the CPU backend.
+ */
 export function getDevice(): GPUDevice {
   if (cpu.active()) throw new Error('not implemented on the cpu backend: use of the WebGPU device')
   if (!device) throw new Error('mr2 is not initialised: `await init()` first')
@@ -170,6 +208,7 @@ export async function sync(): Promise<void> {
   await getDevice().queue.onSubmittedWorkDone()
 }
 
+/** `bytes` rounded up to a multiple of `multiple`, and at least `multiple`. */
 const roundUp = (bytes: number, multiple = 16): number => Math.max(multiple, Math.ceil(bytes / multiple) * multiple)
 
 /**
@@ -190,6 +229,7 @@ export function flush(): void {
   doomed.length = 0
 }
 
+/** New buffer of the device for a tensor, counted in the statistics. */
 function create(size: number): GPUBuffer {
   counters.allocatedBytes += size
   counters.peakBytes = Math.max(counters.peakBytes, counters.allocatedBytes)
@@ -198,6 +238,11 @@ function create(size: number): GPUBuffer {
   return buffer
 }
 
+/**
+ * Memory for a tensor of at least `bytes`, from the pool if it has a buffer of the size. The contents are undefined.
+ *
+ * @param bytes - Number of bytes needed. The WebGPU backend rounds up to a multiple of 16.
+ */
 export function acquire(bytes: number): Buffer {
   if (cpu.active()) return cpu.acquire(bytes)
   const size = roundUp(bytes)
@@ -210,8 +255,10 @@ export function acquire(bytes: number): Buffer {
 }
 
 /**
- * Bytes of the buffers of all tensors and of the pool, their peak, and the number of kernels run. `reset` starts
- * the peak and the count anew.
+ * Bytes of the buffers of all tensors and of the pool, their peak, and the number of kernels run.
+ *
+ * @param reset - Start the peak and the count of kernels anew.
+ * @returns `allocatedBytes` (tensors and pool), `peakBytes`, `kernels` and `pooledBytes`.
  */
 export function statistics(reset = false): typeof counters & { pooledBytes: number } {
   if (cpu.active()) return cpu.statistics(reset)
@@ -255,6 +302,7 @@ export function release(buffer: Buffer): void {
   if (doomedBytes > MAX_DOOMED_BYTES) flush()
 }
 
+/** Host arrays that can be uploaded. */
 export type TypedArray = Float32Array | Int32Array | Uint32Array
 
 /** New buffer with `data`. It does not come from the pool, as queued kernels may still read a pooled buffer. */
@@ -271,6 +319,12 @@ export function upload(data: TypedArray): Buffer {
  */
 export const view = cpu.view
 
+/**
+ * Read `bytes` bytes of a buffer from `byteOffset` on back to the host, after the queued kernels have run.
+ *
+ * @returns A copy of the bytes.
+ * @throws If a kernel failed on the device since the last read.
+ */
 export async function download(buffer: Buffer, byteOffset: number, bytes: number): Promise<ArrayBuffer> {
   if (buffer instanceof cpu.Block) return cpu.download(buffer, byteOffset, bytes)
   flush()
@@ -298,13 +352,17 @@ export async function download(buffer: Buffer, byteOffset: number, bytes: number
   return result
 }
 
+/** A buffer of a kernel. */
 export interface Binding {
+  /** The memory to bind. */
   buffer: Buffer
+  /** Whether the kernel writes to it. Bound read-only otherwise. */
   write?: boolean
 }
 /** A binding of the WebGPU backend. */
 type GPUBinding = Binding & { buffer: GPUBuffer }
 
+/** Access pattern of bindings: `w` per writable and `r` per read-only buffer. */
 const pattern = (bindings: GPUBinding[]): string => bindings.map((b) => (b.write ? 'w' : 'r')).join('')
 
 /** Layout of a bind group with one storage buffer per letter of `access`: `r` read-only, `w` writable, `m` the meta buffer. */
@@ -323,6 +381,7 @@ function layoutOf(access: string): GPUBindGroupLayout {
   return layout
 }
 
+/** The entry of `bound` of a buffer, created with the next id if needed. */
 function boundOf(buffer: GPUBuffer): Bound {
   let entry = bound.get(buffer)
   if (!entry) bound.set(buffer, (entry = { id: bufferCount++, alone: [], keys: [] }))
@@ -356,17 +415,23 @@ const split = (bindings: GPUBinding[]): GPUBinding[][] =>
 
 /** A compiled kernel: its name with the access to its buffers, its WGSL and the access of each of its bind groups. */
 export interface KernelSource {
+  /** Key of the kernel and access pattern of its buffers, separated by `|`. */
   signature: string
+  /** WGSL with the buffers spread over the bind groups. */
   code: string
+  /** Access pattern of each bind group after that of the meta buffer. */
   groups: string[]
 }
+/** The kernels compiled on this device. */
 const sources: KernelSource[] = []
 
+/** Descriptor of the compute pipeline of a kernel. */
 const pipelineDescriptor = (source: KernelSource): GPUComputePipelineDescriptor => ({
   layout: getDevice().createPipelineLayout({ bindGroupLayouts: ['m', ...source.groups].map(layoutOf) }),
   compute: { module: getDevice().createShaderModule({ code: source.code, label: source.signature }), entryPoint: 'main' },
 })
 
+/** The pipeline of the kernel `key` for `bindings`, compiled on first use from `wgsl()`. */
 function pipelineOf(key: string, wgsl: () => string, bindings: GPUBinding[]): GPUComputePipeline {
   const signature = `${key}|${pattern(bindings)}`
   let pipeline = pipelines.get(signature)
@@ -383,14 +448,19 @@ function pipelineOf(key: string, wgsl: () => string, bindings: GPUBinding[]): GP
   return pipeline
 }
 
-/** The kernels compiled so far. Stored, they let a later session compile them ahead with `precompile`. */
+/**
+ * The kernels compiled so far, in the order of first use. Stored, e.g. as JSON, they let a later session compile them
+ * ahead with `precompile`. Empty on the CPU backend.
+ */
 export const kernels = (): KernelSource[] => [...sources]
 
 /**
  * Compile `kernels` of an earlier session, all at once and without blocking.
  *
- * A kernel is otherwise compiled when it is first used, one after the other, which takes most of the time of
- * the first reconstruction in a browser.
+ * A kernel is otherwise compiled when it is first used, one after the other, which takes most of the time of the first
+ * reconstruction in a browser. Does nothing on the CPU backend.
+ *
+ * @param kernels - Result of `kernels()` of an earlier session.
  */
 export async function precompile(kernels: KernelSource[]): Promise<void> {
   // the kernels of the CPU backend are compiled with its module

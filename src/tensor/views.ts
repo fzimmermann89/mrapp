@@ -6,7 +6,13 @@ import { META_INPUTS, broadcastShapes, broadcastStrides, cast, contiguous, copy,
 import { MAX_RANK, Tensor, contiguousStrides, keep, record, sizeOf, tensor } from './tensor.ts'
 import type { Operand, Shape } from './tensor.ts'
 
-/** Map a possibly negative dimension index to `[0, rank)`. */
+/**
+ * Map a possibly negative dimension index to `[0, rank)`. Negative indices count from the end.
+ *
+ * @param dim - Index of a dimension.
+ * @param rank - Number of dimensions.
+ * @throws If `dim` is outside of `[-rank, rank)`.
+ */
 export function normalizeDim(dim: number, rank: number): number {
   const d = dim < 0 ? dim + rank : dim
   if (d < 0 || d >= rank) throw new Error(`Dimension ${dim} is out of range for ${rank} dimensions`)
@@ -16,8 +22,11 @@ export function normalizeDim(dim: number, rank: number): number {
 /**
  * Write `source`, broadcast, into the elements of the view `target`.
  *
- * This is the only operation that changes values in place. It is used to build new tensors and never applied to
- * tensors that were handed out.
+ * This is the only operation that changes values in place. It is used to build new tensors and never applied to tensors
+ * that were handed out. The values are converted to the dtype of the target. Nothing is recorded for differentiation.
+ *
+ * @param target - View whose elements are overwritten.
+ * @param source - Tensor or scalar that broadcasts to the shape of `target`.
  */
 export function assign(target: Tensor, source: Operand): void {
   let src = source
@@ -45,7 +54,14 @@ export function assign(target: Tensor, source: Operand): void {
   )
 }
 
-/** New contiguous tensor filled with `value`. */
+/**
+ * New contiguous tensor filled with `value`. Unlike the result of `full` it has a stored element of its own for every
+ * position.
+ *
+ * @param shape - Shape of the tensor.
+ * @param value - Value of all elements.
+ * @param dtype - Element type.
+ */
 export function filled(shape: Shape, value: Scalar, dtype: DType): Tensor {
   const out = Tensor.empty(shape, dtype)
   assign(out, value)
@@ -54,9 +70,19 @@ export function filled(shape: Shape, value: Scalar, dtype: DType): Tensor {
 
 /** Stored values that the tensors of `full` share. */
 const singles = perDevice(() => new Map<string, Tensor>())
+/** Largest number of stored values that are kept for `full`. */
 const MAX_SINGLES = 256
 
-/** Tensor of `value` in the given shape. All elements share one stored value. */
+/**
+ * Tensor of `shape` with all elements equal to `value`, as `torch.full`.
+ *
+ * All elements share one stored value: the tensor is a broadcast view with strides of zero and takes no memory per
+ * element.
+ *
+ * @param shape - Shape of the tensor.
+ * @param value - Value of all elements.
+ * @param dtype - Element type, by default that of `tensor(value)`: `float32` for a number.
+ */
 export function full(shape: Shape, value: Scalar, dtype?: DType): Tensor {
   const { re, im } = toComplex(value)
   const key = `${dtype ?? typeof value}:${re}:${im}`
@@ -71,30 +97,76 @@ export function full(shape: Shape, value: Scalar, dtype?: DType): Tensor {
   return out
 }
 
+/**
+ * Tensor of zeros, as a broadcast view of one stored value. See `full`.
+ *
+ * @param shape - Shape of the tensor.
+ * @param dtype - Element type.
+ */
 export const zeros = (shape: Shape, dtype: DType = 'float32'): Tensor => full(shape, 0, dtype)
+/**
+ * Tensor of ones, as a broadcast view of one stored value. See `full`.
+ *
+ * @param shape - Shape of the tensor.
+ * @param dtype - Element type.
+ */
 export const ones = (shape: Shape, dtype: DType = 'float32'): Tensor => full(shape, 1, dtype)
+/** Zeros with the shape and dtype of `x`. See `full`. */
 export const zerosLike = (x: Tensor): Tensor => zeros(x.shape, x.dtype)
+/** Ones with the shape and dtype of `x`. See `full`. */
 export const onesLike = (x: Tensor): Tensor => ones(x.shape, x.dtype)
 
-/** Values `start, start + step, ...` below `stop`. */
+/**
+ * Values `start, start + step, ...` below `stop`, as `torch.arange`. `arange(n)` counts from zero to `n - 1`.
+ *
+ * The values are computed in `float32`, also for integer arguments, for which PyTorch returns integers: pass
+ * `dtype: 'int32'` for those. Integers are exact up to `2^24`.
+ *
+ * @param start - First value, or the end if `stop` is omitted.
+ * @param stop - End, which is not included.
+ * @param step - Difference between neighbours.
+ * @param dtype - Element type of the result.
+ * @returns A one-dimensional tensor with `ceil((stop - start) / step)` elements.
+ */
 export function arange(start: number, stop?: number, step = 1, dtype: DType = 'float32'): Tensor {
   if (stop === undefined) return arange(0, start, step, dtype)
   const n = Math.max(0, Math.ceil((stop - start) / step))
   return tensor(Float32Array.from({ length: n }, (_, i) => start + i * step), { dtype })
 }
 
-/** `steps` evenly spaced values from `start` to `stop`, both included. */
+/**
+ * `steps` evenly spaced values from `start` to `stop`, both included, as a one-dimensional `float32` tensor.
+ *
+ * @param start - First value.
+ * @param stop - Last value.
+ * @param steps - Number of values. A single value is `start`.
+ */
 export function linspace(start: number, stop: number, steps: number): Tensor {
   return tensor(Float32Array.from({ length: steps }, (_, i) => (steps === 1 ? start : start + (i * (stop - start)) / (steps - 1))))
 }
 
+/**
+ * Identity matrix of shape `(n, n)`.
+ *
+ * @param n - Number of rows and columns.
+ * @param dtype - Element type.
+ */
 export function eye(n: number, dtype: DType = 'float32'): Tensor {
   const data = new Float32Array(n * n)
   for (let i = 0; i < n; i++) data[i * n + i] = 1
   return cast(tensor(data, { shape: [n, n] }), dtype)
 }
 
-/** Reshape. One entry may be -1. A view if the tensor is contiguous. */
+/**
+ * Same elements, in C order, in a new shape, as `torch.reshape`.
+ *
+ * A view if the tensor is contiguous or if only dimensions of size one are added or removed, a copy otherwise.
+ * Differentiable.
+ *
+ * @param x - Tensor to reshape.
+ * @param shape - New shape. One entry may be -1 and is inferred from the number of elements.
+ * @throws If the number of elements does not fit `shape`.
+ */
 export function reshape(x: Tensor, shape: Shape): Tensor {
   const known = shape.reduce((a, b) => (b === -1 ? a : a * b), 1)
   const target = shape.map((n) => (n === -1 ? x.size / known : n))
@@ -116,6 +188,14 @@ export function reshape(x: Tensor, shape: Shape): Tensor {
   return record(out, [x], (g) => [reshape(g, x.shape)], [])
 }
 
+/**
+ * Join the dimensions `start` to `end`, both included, into one, as `torch.flatten`. By default all dimensions. A
+ * scalar becomes a tensor of shape `(1)`.
+ *
+ * @param x - Tensor to flatten.
+ * @param start - First dimension to join.
+ * @param end - Last dimension to join.
+ */
 export const flatten = (x: Tensor, start = 0, end = -1): Tensor => {
   if (x.rank === 0) return reshape(x, [1])
   const a = normalizeDim(start, x.rank)
@@ -123,13 +203,25 @@ export const flatten = (x: Tensor, start = 0, end = -1): Tensor => {
   return reshape(x, [...x.shape.slice(0, a), -1, ...x.shape.slice(b + 1)])
 }
 
-/** Split dimension `dim` into `sizes`. */
+/**
+ * Split dimension `dim` into dimensions of `sizes`, as `torch.unflatten`.
+ *
+ * @param x - Tensor to reshape.
+ * @param dim - Dimension to split.
+ * @param sizes - Sizes that replace it. One entry may be -1.
+ */
 export const unflatten = (x: Tensor, dim: number, sizes: Shape): Tensor => {
   const d = normalizeDim(dim, x.rank)
   return reshape(x, [...x.shape.slice(0, d), ...sizes, ...x.shape.slice(d + 1)])
 }
 
-/** Reorder dimensions. */
+/**
+ * Reorder the dimensions, as a view: dimension `k` of the result is dimension `dims[k]` of `x`.
+ *
+ * @param x - Tensor to permute.
+ * @param dims - A permutation of all dimensions of `x`.
+ * @throws If `dims` is not a permutation.
+ */
 export function permute(x: Tensor, dims: readonly number[]): Tensor {
   const order = dims.map((d) => normalizeDim(d, x.rank))
   if (new Set(order).size !== x.rank) throw new Error(`[${dims}] is not a permutation of ${x.rank} dimensions`)
@@ -142,6 +234,13 @@ export function permute(x: Tensor, dims: readonly number[]): Tensor {
   return record(out, [x], (g) => [permute(g, inverse)], [])
 }
 
+/**
+ * Move dimensions of `x` to new positions, as a view. The other dimensions keep their order. As `torch.moveaxis`.
+ *
+ * @param x - Tensor to permute.
+ * @param source - Dimensions to move.
+ * @param destination - Position of each of them in the result.
+ */
 export function moveaxis(x: Tensor, source: number | number[], destination: number | number[]): Tensor {
   const from = [source].flat().map((d) => normalizeDim(d, x.rank))
   const to = [destination].flat().map((d) => normalizeDim(d, x.rank))
@@ -152,6 +251,10 @@ export function moveaxis(x: Tensor, source: number | number[], destination: numb
   return permute(x, order)
 }
 
+/**
+ * Swap the dimensions `dim0` and `dim1`, as a view. By default the last two, i.e. the matrix transpose without
+ * conjugation.
+ */
 export const transpose = (x: Tensor, dim0 = -2, dim1 = -1): Tensor => {
   const order = x.shape.map((_, d) => d)
   const a = normalizeDim(dim0, x.rank)
@@ -161,10 +264,18 @@ export const transpose = (x: Tensor, dim0 = -2, dim1 = -1): Tensor => {
   return permute(x, order)
 }
 
-/** Conjugate transpose of the last two dimensions. */
+/** Conjugate transpose of the last two dimensions, as `torch.adjoint`. A view for real tensors. */
 export const adjoint = (x: Tensor): Tensor => transpose(x.conj())
 
-/** Broadcast to `shape` without copying. */
+/**
+ * Broadcast to `shape` without copying, as `torch.expand`: dimensions of size one are repeated and new leading
+ * dimensions are added, with strides of zero.
+ *
+ * @param x - Tensor to broadcast.
+ * @param shape - Target shape. Every size has to be given; -1 is not supported.
+ * @returns A view, or `x` itself if it has the shape already.
+ * @throws If `x` does not broadcast to `shape`.
+ */
 export function expand(x: Tensor, shape: Shape): Tensor {
   const target = broadcastShapes(x.shape, shape)
   if (target.length !== shape.length || target.some((n, d) => n !== shape[d])) {
@@ -174,19 +285,29 @@ export function expand(x: Tensor, shape: Shape): Tensor {
   return record(x.view(shape, broadcastStrides(x, shape), x.offset), [x], (g) => [g], [])
 }
 
+/**
+ * Broadcast all tensors to their common shape without copying, as `torch.broadcast_tensors`.
+ *
+ * @throws If the shapes do not broadcast.
+ */
 export function broadcastTensors(...tensors: Tensor[]): Tensor[] {
   const shape = broadcastShapes(...tensors.map((x) => x.shape))
   return tensors.map((x) => expand(x, shape))
 }
 
-/** Insert a dimension of size one. */
+/** Insert a dimension of size one at position `dim` of the result, as a view. `-1` appends it. */
 export function unsqueeze(x: Tensor, dim: number): Tensor {
   const d = normalizeDim(dim, x.rank + 1)
   const out = x.view(x.shape.toSpliced(d, 0, 1), x.strides.toSpliced(d, 0, 0), x.offset)
   return record(out, [x], (g) => [reshape(g, x.shape)], [])
 }
 
-/** Remove dimensions of size one, all of them by default. */
+/**
+ * Remove dimensions of size one, as a view.
+ *
+ * @param x - Tensor to squeeze.
+ * @param dim - Dimensions to remove if they have size one; others are left. By default all dimensions.
+ */
 export function squeeze(x: Tensor, dim?: number | number[]): Tensor {
   const dims = dim === undefined ? x.shape.map((_, d) => d) : [dim].flat().map((d) => normalizeDim(d, x.rank))
   const keep = x.shape.map((n, d) => !(dims.includes(d) && n === 1))
@@ -198,7 +319,7 @@ export function squeeze(x: Tensor, dim?: number | number[]): Tensor {
   return record(out, [x], (g) => [reshape(g, x.shape)], [])
 }
 
-/** Reverse the order of elements along `dims`. */
+/** Reverse the order of elements along `dims`. Unlike `torch.flip` this is a view, with negative strides. */
 export function flip(x: Tensor, dims: number | number[]): Tensor {
   const flipped = [dims].flat().map((d) => normalizeDim(d, x.rank))
   let offset = x.offset
@@ -210,9 +331,16 @@ export function flip(x: Tensor, dims: number | number[]): Tensor {
   return record(x.view(x.shape, strides, offset), [x], (g) => [flip(g, flipped)], [])
 }
 
-/** `[start, stop, step]` with Python semantics. Missing or `null` entries take their defaults. */
+/**
+ * `[start, stop, step]` with Python semantics: the elements `start, start + step, ...` before `stop`. Missing or `null`
+ * entries take their defaults, negative positions count from the end, positions beyond the ends are clipped and the
+ * step may be negative.
+ */
 export type Slice = readonly [start?: number | null, stop?: number | null, step?: number | null]
-/** Index of one dimension: an element, a slice, everything (`null`), a new dimension, or an ellipsis. */
+/**
+ * Index of one dimension: an element (which removes the dimension), a slice, everything (`null`), a new dimension of
+ * size one (`'new'`), or an ellipsis (`'...'`) for all dimensions that are not indexed.
+ */
 export type Index = number | Slice | null | 'new' | '...'
 
 /** A view of `x`, and for each dimension of `x` the first element, the step, the count and the dimension of the view or -1. */
@@ -263,14 +391,26 @@ function resolve(specs: readonly Index[], x: Tensor): { shape: number[]; strides
 /**
  * Basic indexing, as a view.
  *
- * `index(x, '...', 0, [1, 5])` is `x[..., 0, 1:5]` in Python.
+ * `index(x, '...', 0, [1, 5])` is `x[..., 0, 1:5]` in Python. Dimensions without a spec are taken whole.
+ * Differentiable; the adjoint is `embed`.
+ *
+ * @param x - Tensor to index.
+ * @param specs - One index per dimension, in order. See `Index`.
+ * @throws If there are more indices than dimensions, more than one ellipsis, an element out of range or a step of zero.
  */
 export function index(x: Tensor, ...specs: Index[]): Tensor {
   const { shape, strides, offset } = resolve(specs, x)
   return record(x.view(shape, strides, offset), [x], (g) => [embed(g, x.shape, ...specs)], [])
 }
 
-/** Zeros of `shape` with `value` written to the elements selected by `specs`. Adjoint of `index`. */
+/**
+ * Zeros of `shape` with `value` written to the elements selected by `specs`. Adjoint of `index`.
+ *
+ * @param value - Values, which broadcast to the shape of the selection.
+ * @param shape - Shape of the result.
+ * @param specs - Selection, as for `index`.
+ * @returns A new tensor with the dtype of `value`.
+ */
 export function embed(value: Tensor, shape: Shape, ...specs: Index[]): Tensor {
   const out = Tensor.empty(shape, value.dtype)
   const selected = resolve(specs, out)
@@ -297,22 +437,28 @@ export function embed(value: Tensor, shape: Shape, ...specs: Index[]): Tensor {
   return record(out, [value], (g) => [index(g, ...specs)], [])
 }
 
-/** Select the range `[start, start + length)` along `dim`. */
+/** The range `[start, start + length)` along `dim`, as a view. As `torch.narrow`. */
 export function narrow(x: Tensor, dim: number, start: number, length: number): Tensor {
   const d = normalizeDim(dim, x.rank)
   return index(x, ...new Array<Index>(d).fill(null), [start, start + length])
 }
 
-/** Select element `i` along `dim`, removing the dimension. */
+/** Element `i` along `dim`, as a view without that dimension. As `torch.select`. Negative `i` count from the end. */
 export function select(x: Tensor, dim: number, i: number): Tensor {
   return index(x, ...new Array<Index>(normalizeDim(dim, x.rank)).fill(null), i)
 }
 
-/** The slices along `dim`. */
+/** The slices along `dim` as a list of views without that dimension, as `torch.unbind`. */
 export const unbind = (x: Tensor, dim = 0): Tensor[] =>
   Array.from({ length: x.shape[normalizeDim(dim, x.rank)] }, (_, i) => select(x, dim, i))
 
-/** Join tensors along the existing dimension `dim`. */
+/**
+ * Join tensors along the existing dimension `dim`, as `torch.cat`.
+ *
+ * @param tensors - Tensors with the same shape in all dimensions but `dim`. Their dtypes are promoted.
+ * @param dim - Dimension to join along.
+ * @returns A new tensor, or the tensor itself if there is only one.
+ */
 export function cat(tensors: Tensor[], dim = 0): Tensor {
   if (tensors.length === 1) return tensors[0]
   const d = normalizeDim(dim, tensors[0].rank)
@@ -333,7 +479,7 @@ export function cat(tensors: Tensor[], dim = 0): Tensor {
   )
 }
 
-/** Join tensors along a new dimension `dim`. */
+/** Join tensors of the same shape along a new dimension at position `dim`, as `torch.stack`. */
 export const stack = (tensors: Tensor[], dim = 0): Tensor =>
   cat(
     tensors.map((x) => unsqueeze(x, dim)),
@@ -343,7 +489,13 @@ export const stack = (tensors: Tensor[], dim = 0): Tensor =>
 /**
  * Pad the last dimensions with zeros, or crop them for negative widths.
  *
- * `widths` holds `[before, after]` for the last `widths.length` dimensions in order.
+ * `widths` holds `[before, after]` for the last `widths.length` dimensions in order of the dimensions;
+ * `torch.nn.functional.pad` lists them from the last dimension backwards. `padNd` pads other dimensions and with other
+ * values.
+ *
+ * @param x - Tensor to pad.
+ * @param widths - Elements to add before and after each of the last dimensions.
+ * @returns A view if nothing is added, a new tensor otherwise.
  */
 export function pad(x: Tensor, widths: readonly (readonly [number, number])[]): Tensor {
   const lead = new Array<Index>(x.rank - widths.length).fill(null)
@@ -357,7 +509,13 @@ export function pad(x: Tensor, widths: readonly (readonly [number, number])[]): 
   return embed(cropped, shape, ...lead, ...inner)
 }
 
-/** Shift elements cyclically by `shifts` along `dims`. */
+/**
+ * Shift elements cyclically by `shifts` along `dims`, as `torch.roll`: element `i` moves to `(i + shift) mod n`.
+ *
+ * @param x - Tensor to shift.
+ * @param shifts - One shift per entry of `dims`.
+ * @param dims - Dimensions to shift along.
+ */
 export function roll(x: Tensor, shifts: number | number[], dims: number | number[]): Tensor {
   const allDims = [dims].flat()
   return [shifts].flat().reduce((y, shift, k) => {
@@ -369,6 +527,10 @@ export function roll(x: Tensor, shifts: number | number[], dims: number | number
   }, x)
 }
 
+/**
+ * Move the zero frequency from the first element to the centre `n // 2` of the dimensions `dims`, as
+ * `torch.fft.fftshift`. Unlike there, `dims` has to be given.
+ */
 export const fftshift = (x: Tensor, dims: number[]): Tensor =>
   roll(
     x,
@@ -376,6 +538,7 @@ export const fftshift = (x: Tensor, dims: number[]): Tensor =>
     dims,
   )
 
+/** Inverse of `fftshift`: move the centre `n // 2` of the dimensions `dims` to the first element. */
 export const ifftshift = (x: Tensor, dims: number[]): Tensor =>
   roll(
     x,
@@ -383,7 +546,16 @@ export const ifftshift = (x: Tensor, dims: number[]): Tensor =>
     dims,
   )
 
-/** Repeat the whole tensor `repeats[d]` times along each dimension. */
+/**
+ * Repeat the whole tensor `repeats[d]` times along dimension `d`.
+ *
+ * If `repeats` has more entries than `x` has dimensions, dimensions of size one are prepended to `x`. If it has fewer,
+ * the missing trailing entries are one: `repeats` is aligned with the first dimensions, where `torch.tile` aligns it
+ * with the last.
+ *
+ * @param x - Tensor to repeat.
+ * @param repeats - Number of repetitions per dimension.
+ */
 export function tile(x: Tensor, repeats: readonly number[]): Tensor {
   const lead = repeats.length - x.rank
   const shape = [...new Array<number>(Math.max(0, lead)).fill(1), ...x.shape]
@@ -398,14 +570,25 @@ export function tile(x: Tensor, repeats: readonly number[]): Tensor {
   )
 }
 
-/** View a complex tensor as a real tensor with a last dimension of size two holding real and imaginary part. */
+/**
+ * View a complex tensor as a `float32` tensor with a last dimension of size two holding real and imaginary part, as
+ * `torch.view_as_real`.
+ *
+ * @throws If `x` is not complex.
+ */
 export function viewAsReal(x: Tensor): Tensor {
   if (x.dtype !== 'complex64') throw new Error('viewAsReal needs a complex tensor')
   const out = x.view([...x.shape, 2], [...x.strides.map((s) => 2 * s), 1], 2 * x.offset, 'float32')
   return record(out, [x], (g) => [viewAsComplex(g)], [])
 }
 
-/** View a real tensor with a last dimension of size two as a complex tensor. */
+/**
+ * View a `float32` tensor with a last dimension of size two, holding real and imaginary part, as a complex tensor
+ * without that dimension. As `torch.view_as_complex`, but a tensor whose pairs are not stored side by side is copied
+ * first.
+ *
+ * @throws If `x` is not `float32` or its last dimension is not of size two.
+ */
 export function viewAsComplex(x: Tensor): Tensor {
   if (x.dtype !== 'float32' || x.shape.at(-1) !== 2) throw new Error('viewAsComplex needs a float32 tensor with last dimension 2')
   let dense = x
@@ -414,7 +597,10 @@ export function viewAsComplex(x: Tensor): Tensor {
   return record(out, [x], (g) => [viewAsReal(g)], [])
 }
 
-/** Coordinate grids of 1D tensors with matrix indexing: output `k` varies along dimension `k`. */
+/**
+ * Coordinate grids of 1D tensors with matrix indexing, as `torch.meshgrid(..., indexing='ij')`: output `k` has the
+ * shape `(n_0, ..., n_last)` and varies along dimension `k` only. The grids are broadcast views.
+ */
 export function meshgrid(...tensors: Tensor[]): Tensor[] {
   const shape = tensors.map((x) => x.size)
   return tensors.map((x, k) =>
