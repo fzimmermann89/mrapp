@@ -200,7 +200,7 @@ export class GrappaReconstruction extends Reconstruction {
         const inside = source.every((p, d) => p >= 0 && p < grid[d])
         neighbourhood += inside && acquired[(source[0] * grid[1] + source[1]) * grid[2] + source[2]] !== 0 ? '1' : '0'
       }
-      targets.set(neighbourhood, [...(targets.get(neighbourhood) ?? []), index])
+      if (!targets.get(neighbourhood)?.push(index)) targets.set(neighbourhood, [index])
     }
     const patterns = [...targets.keys()].map((key) => ({ mask: Array.from(key, Number), shape: [...this.kernelSize] }))
     const kernels = tidy(() => {
