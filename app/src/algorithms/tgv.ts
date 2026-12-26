@@ -11,9 +11,9 @@ export const tgv = algorithm({
   description: "Second-order total generalized variation preserves edges and smooth intensity changes.",
   fields: [
     ...imageFields,
-    ...regularized,
+    ...regularized(0.6),
     {
-      key: "second_order_ratio", group: "solver", type: "number", title: "Second-order weight ratio", default: 2, minimum: 0,
+      key: "second_order_ratio", group: "solver", type: "number", title: "Second-order weight ratio", default: 0.75, minimum: 0,
       description: "Scales the penalty on changes in the image gradient relative to the first-order penalty.",
     },
   ],

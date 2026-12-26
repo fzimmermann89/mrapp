@@ -33,14 +33,14 @@ export const densityCompensation = fields([
   },
 ]);
 
-/** The settings of the reconstructions that PDHG solves, starting from a few CG steps. */
-export const regularized = fields([
+/** The settings of the reconstructions that PDHG solves, starting from a few CG steps, with the default `regularization`. */
+export const regularized = (regularization: number) => fields([
   {
     key: "cg_tolerance", group: "solver", type: "number", title: "CG initialization tolerance", default: 1e-6, minimum: 0, maximum: 1,
     description: "Stop the initial CG solve when the relative residual falls below this value. Zero disables early stopping.",
   },
   {
-    key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.6, minimum: 0,
+    key: "regularization", group: "solver", type: "number", title: "Regularization", default: regularization, minimum: 0,
     description: "Weight relative to the noise measured in the image. Higher values smooth more, lower values preserve more fine detail.",
   },
   {
@@ -88,7 +88,7 @@ export const densityWeights = (kdata: KData, params: ParamsOf<typeof densityComp
 export const acquisition = ({ fourierOp, csmOp }: mr2.algorithms.reconstruction.Reconstruction): mr2.operators.LinearOperator => (csmOp ? fourierOp.compose(csmOp) : fourierOp);
 
 /** Start of the regularized solvers: a few CG steps, the weight relative to the noise of the image and the spatial dimensions. */
-export async function initialImage(kdata: KData, params: ParamsOf<typeof common> & ParamsOf<typeof regularized>, context: Context) {
+export async function initialImage(kdata: KData, params: ParamsOf<typeof common> & ParamsOf<ReturnType<typeof regularized>>, context: Context) {
   const op = acquisition(await mr2.algorithms.reconstruction.DirectReconstruction.create({ kdata, csm: await coilSensitivities(params.csm_algorithm, kdata, context) }));
   const rhs = op.adjoint(kdata.data);
   // the library takes an absolute tolerance: scale it to the initial residual

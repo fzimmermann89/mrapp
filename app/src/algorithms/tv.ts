@@ -9,7 +9,7 @@ export const tv = algorithm({
   id: "tv",
   name: "TV",
   description: "Total variation reduces noise while preserving sharp edges.",
-  fields: [...imageFields, ...regularized],
+  fields: [...imageFields, ...regularized(0.6)],
   async run(kdata, params, context) {
     const { op, image, weight, dims } = await initialImage(kdata, params, context);
     const f = new ProximableFunctionalSeparableSum(new L2NormSquared({ target: kdata.data }), new L21Norm({ groupDims: 0, weight }));
