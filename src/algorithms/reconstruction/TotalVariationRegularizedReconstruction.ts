@@ -66,7 +66,7 @@ export class TotalVariationRegularizedReconstruction extends DirectReconstructio
       const { acquisitionOperator, l2NormSquared, l1Norm, operator, rightHandSide, start } = own(() => {
         if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
         let acquisitionOperator = this.fourierOp
-        if (this.csmOp !== null) acquisitionOperator = acquisitionOperator.matmul(this.csmOp)
+        if (this.csmOp !== null) acquisitionOperator = acquisitionOperator.compose(this.csmOp)
         const l2NormSquared = new L2NormSquared({ target: kdata.data })
         const nablaOperator = new FiniteDifferenceOp(regularizationDim, 'forward')
         const l1Norm = new L1NormViewAsReal({ weight: unsqueezeRight(this.regularizationWeight, kdata.data.rank) })

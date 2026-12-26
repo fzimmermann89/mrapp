@@ -19,7 +19,7 @@ const mapOutput = <Out extends Output>(y: Out, f: (y: Tensor, k: number) => Tens
 /**
  * General operator mapping one or more tensors to one tensor, or to a list of tensors if it has several outputs.
  *
- * Operators are applied with `forward` and combined with `matmul` (composition), `add`, `sub`, `mul`, `rmul`
+ * Operators are applied with `forward` and combined with `compose` (composition), `add`, `sub`, `mul`, `rmul`
  * and `neg`, which stand in for the Python operators `@`, `+`, `-`, `*` and unary `-`.
  */
 export abstract class Operator<In extends Tensor[] = Tensor[], Out extends Output = Tensor> {
@@ -27,7 +27,7 @@ export abstract class Operator<In extends Tensor[] = Tensor[], Out extends Outpu
   abstract forward(...args: In): Out
 
   /** Composition `x -> this(other(x))`, the Python `self @ other`. A list of outputs of `other` is spread to the inputs. */
-  matmul<In2 extends Tensor[]>(other: Operator<In2, Feeds<In>>): Operator<In2, Out> {
+  compose<In2 extends Tensor[]>(other: Operator<In2, Feeds<In>>): Operator<In2, Out> {
     return new OperatorComposition(this, other)
   }
 

@@ -62,7 +62,7 @@ test('denoising, plug-and-play and unrolled reconstruction with an ONNX network'
   await assertRelative((await unshared.forward(kdata)).data, ref.modl, 2e-3)
   // the starting image of a few CG iterations
   const started = await ModlReconstruction.create({ fourierOp: modl.fourierOp, csm: modl.csmOp, network: denoiser, regularizationWeight: 0.5, nIterations: 0, initialIterations: 5 })
-  const acquisition = modl.fourierOp.matmul(modl.csmOp!)
+  const acquisition = modl.fourierOp.compose(modl.csmOp!)
   await assertRelative((await started.forward(kdata)).data, await m.algorithms.cg(acquisition.gram, acquisition.adjoint(kdata.data), { maxIterations: 5 }), 1e-5)
   // explicit sensitivity maps are prewhitened with the noise, as the data are
   const coils = kdata.data.shape[1]

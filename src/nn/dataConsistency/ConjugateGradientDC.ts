@@ -46,7 +46,7 @@ export class ConjugateGradientDC {
     return tidyAsync((own) => {
       const [gram, zeroFilled] = own(() => {
         let acquisition = fourierOp
-        if (csm !== undefined) acquisition = fourierOp.matmul(new SensitivityOp(csm))
+        if (csm !== undefined) acquisition = fourierOp.compose(new SensitivityOp(csm))
         return [acquisition.gram, acquisition.adjoint(data instanceof KData ? data.data : data)]
       })
       return this.solve(image, zeroFilled, gram)

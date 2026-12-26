@@ -277,10 +277,10 @@ export class GridSamplingOp extends LinearOperator {
   /**
    * The operator `x -> this(other(x))` as a single sampling with a composed grid. This is what `@` of two
    * GridSamplingOp does in Python; it is a separate asynchronous method here, because the new operator has to
-   * prepare its adjoint. `matmul` gives the generic composition. With zero padding, points more than half a voxel
+   * prepare its adjoint. `compose` gives the generic composition. With zero padding, points more than half a voxel
    * outside of the image stay outside.
    */
-  compose(other: GridSamplingOp): Promise<GridSamplingOp> {
+  composeGrid(other: GridSamplingOp): Promise<GridSamplingOp> {
     const [dim, dimOther] = [this.spec.dim, other.spec.dim]
     if (this.alignCorners !== other.alignCorners) throw new Error('Cannot compose GridSamplingOp with different alignCorners.')
     if (this.interpolationMode !== other.interpolationMode) throw new Error('Cannot compose GridSamplingOp with different interpolationMode.')

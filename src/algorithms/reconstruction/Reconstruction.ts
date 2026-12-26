@@ -80,9 +80,9 @@ export abstract class Reconstruction {
       const noiseData = noise === null ? this.noise : noise
       if (noiseData) kdata = prewhitenKspace(kdata, noiseData)
       let operator = this.fourierOp
-      if (csm === null && this.csmOp !== null) operator = operator.matmul(this.csmOp)
-      if (csm) operator = operator.matmul(csm.asOperator())
-      if (this.dcfOp !== null) operator = this.dcfOp.matmul(operator)
+      if (csm === null && this.csmOp !== null) operator = operator.compose(this.csmOp)
+      if (csm) operator = operator.compose(csm.asOperator())
+      if (this.dcfOp !== null) operator = this.dcfOp.compose(operator)
       return operator.adjoint(kdata.data)
     })
     return IData.fromTensorAndKHeader(image, kdata.header)

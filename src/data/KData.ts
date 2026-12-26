@@ -387,7 +387,7 @@ export class KData extends Dataclass {
     )
     const flattened = toPcaLayout.forward(this.data)
     const pcaCompressionOp = new PCACompressionOp(flattened, nCompressedCoils, { rotate: options.rotate ?? false })
-    const compressionOp = toPcaLayout.H.matmul(pcaCompressionOp).matmul(toPcaLayout)
+    const compressionOp = toPcaLayout.H.compose(pcaCompressionOp).compose(toPcaLayout)
     const result = this.shallowCopy()
     result.header = this.header.clone()
     result.data = compressionOp.forward(this.data)

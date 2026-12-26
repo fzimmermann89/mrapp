@@ -216,7 +216,7 @@ export async function admmL2<T extends Output>(
   const aAdjoint = aMatrix.H
   // a tau per element of the split weights the rows of `a`
   const scaled = (values: Tensor[]): Tensor[] => values.map((v) => v.mul(invTau))
-  const h = opMatrix.gram.add(invTau instanceof Tensor && invTau.rank > 0 ? aAdjoint.matmul(aMatrix.rmul(invTau)) : aMatrix.gram.rmul(invTau))
+  const h = opMatrix.gram.add(invTau instanceof Tensor && invTau.rank > 0 ? aAdjoint.compose(aMatrix.rmul(invTau)) : aMatrix.gram.rmul(invTau))
   const opAdjointB = tidy(() => opMatrix.H.forward(...bTuple))
   const residualStopping = stoppingCriterion === 'residual' && tolerance > 0
 

@@ -100,7 +100,7 @@ export class LowRankReconstruction extends DirectReconstruction<LowRankReconstru
     const padded = original.map((n, k) => size[k] + Math.max(0, Math.ceil((n - size[k]) / stride[k])) * stride[k])
     const patches = new PatchOp(dim, size, { stride, domainSize: padded })
     // PatchOp prepends a patch index to the image dimensions
-    return new CasoratiOp(seriesDim + 1, size).matmul(patches).matmul(new ZeroPadOp(dim, original, padded))
+    return new CasoratiOp(seriesDim + 1, size).compose(patches).compose(new ZeroPadOp(dim, original, padded))
   }
 
   /** Reconstruct the series `kdata`. The order of the dimensions is kept. */
@@ -109,7 +109,7 @@ export class LowRankReconstruction extends DirectReconstruction<LowRankReconstru
       const { initial, functional, operator } = own(() => {
         if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
         let acquisition = this.fourierOp
-        if (this.csmOp !== null) acquisition = acquisition.matmul(this.csmOp)
+        if (this.csmOp !== null) acquisition = acquisition.compose(this.csmOp)
         const initial = this.iterativeInitialValue(acquisition, kdata.data)
         const fidelity = new L2NormSquared({ target: kdata.data }).rmul(0.5)
         const penalty = new NuclearNorm({ weight: this.regularizationWeight })

@@ -30,7 +30,7 @@ export abstract class NetworkReconstruction<O extends DirectReconstructionOption
   protected start(kdata: KData): [data: Tensor, acquisitionModel: LinearOperator, initialValue: Tensor] {
     if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
     let acquisitionModel = this.fourierOp
-    if (this.csmOp !== null) acquisitionModel = acquisitionModel.matmul(this.csmOp)
+    if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
     const initialData = this.dcfOp === null ? kdata.data : this.dcfOp.forward(kdata.data)
     return [kdata.data, acquisitionModel, acquisitionModel.adjoint(initialData)]
   }

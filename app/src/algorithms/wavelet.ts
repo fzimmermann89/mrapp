@@ -14,7 +14,7 @@ export const wavelet = algorithm({
     const { op, image, weight, dims } = await initialImage(kdata, params, context);
     const shape = image.shape.slice(-dims.length);
     const padded = shape.map((n) => n + (n % 2));
-    const wavelet = new WaveletOp({ domainShape: padded, dims, waveletName: "db2" }).matmul(new ZeroPadOp(dims, shape, padded));
+    const wavelet = new WaveletOp({ domainShape: padded, dims, waveletName: "db2" }).compose(new ZeroPadOp(dims, shape, padded));
     const f = new ProximableFunctionalSeparableSum(new L2NormSquared({ target: kdata.data }), new L1Norm({ weight }));
     const [result] = await mr2.algorithms.pdhg(f, null, op.vstack(wavelet), [image], {
       maxIterations: params.iterations,

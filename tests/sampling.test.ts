@@ -99,9 +99,9 @@ test('grids from affine matrices, displacements, splines and velocities match th
   const flow = await GridSamplingOp.fromStationaryVelocity(velocityZ, velocityY, velocityX, { squaringSteps: 3 })
   await assertClose(flow.grid, ref.velocity_grid, 1e-3, 1e-4)
   const inPlane = await GridSamplingOp.fromDisplacement(null, displacementY.narrow(0, 0, 1), displacementX.narrow(0, 0, 1), { paddingMode: 'border' })
-  await assertClose((await flow.compose(inPlane)).grid, ref.compose_3_2, 1e-3, 1e-4)
-  await assertClose((await inPlane.compose(flow)).grid, ref.compose_2_3, 1e-3, 1e-4)
-  assert.deepEqual((await inPlane.compose(flow)).inputShape.zyx, [2, 3, 4])
+  await assertClose((await flow.composeGrid(inPlane)).grid, ref.compose_3_2, 1e-3, 1e-4)
+  await assertClose((await inPlane.composeGrid(flow)).grid, ref.compose_2_3, 1e-3, 1e-4)
+  assert.deepEqual((await inPlane.composeGrid(flow)).inputShape.zyx, [2, 3, 4])
 })
 
 test('interpolation matches the Python package', async () => {

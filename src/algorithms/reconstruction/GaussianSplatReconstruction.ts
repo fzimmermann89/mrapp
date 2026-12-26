@@ -94,7 +94,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
     const { reconMatrix, encodingMatrix } = kdata.header
     if (!this.analytic) return new GaussianSplatOp(reconMatrix)
     const spectrum = new GaussianSplatKSpaceOp(encodingMatrix, await KTrajectoryCartesian.fullysampled(encodingMatrix))
-    return new FastFourierOp({ reconMatrix, encodingMatrix }).H.matmul(spectrum)
+    return new FastFourierOp({ reconMatrix, encodingMatrix }).H.compose(spectrum)
   }
 
   /**
@@ -158,8 +158,8 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
       const model = own((): GaussianOp => {
         if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
         if (this.analytic) return new GaussianSplatKSpaceOp(kdata.header.encodingMatrix, kdata.traj)
-        const acquisition = this.csmOp === null ? this.fourierOp : this.fourierOp.matmul(this.csmOp)
-        return acquisition.matmul(render)
+        const acquisition = this.csmOp === null ? this.fourierOp : this.fourierOp.compose(this.csmOp)
+        return acquisition.compose(render)
       })
       const initial = own(await this.directReconstruction(kdata, { noise: false })).data
       const [rss, scale] = own(() => {

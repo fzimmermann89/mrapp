@@ -173,7 +173,7 @@ export class GrappaReconstruction extends Reconstruction {
     // set only now, which keeps the previous reconstruction usable if validation or calibration fails
     this.samplingOp = samplingOp
     this.imageFourierOp = imageFourierOp
-    this.fourierOp = samplingOp.matmul(imageFourierOp)
+    this.fourierOp = samplingOp.compose(imageFourierOp)
     this.patterns = patterns
     this.targets = [...targets.values()].map((indices) => Int32Array.from(indices))
     this.filled = Int32Array.from(this.targets.flatMap((indices) => Array.from(indices)))

@@ -52,7 +52,7 @@ export class RegularizedIterativeSENSEReconstruction extends DirectReconstructio
       const [operator, rightHandSide, initialValue] = own(() => {
         if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
         let acquisitionModel = this.fourierOp
-        if (this.csmOp !== null) acquisitionModel = acquisitionModel.matmul(this.csmOp)
+        if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
         let operator = acquisitionModel.gram
         let rightHandSide = acquisitionModel.adjoint(kdata.data)
         if (regularized) {

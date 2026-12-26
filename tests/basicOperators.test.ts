@@ -47,7 +47,7 @@ test('magnitude, phase and constraints operators match the Python package', asyn
   for (let i = 0; i < 4; i++) await assertClose(unconstrained[i], ref[`unconstrained${i}`], 2e-3, 1e-3)
   assert.equal(constraints.inverse.inverse, constraints)
   assert.throws(() => new ConstraintsOp([[1, 0]]))
-  await assertClose(new PhaseOp().matmul(constraints).forward(ref.x)[0], ref.constrained0.angle(), 1e-3, 1e-4)
+  await assertClose(new PhaseOp().compose(constraints).forward(ref.x)[0], ref.constrained0.angle(), 1e-3, 1e-4)
   // gradient of the softplus branch: d/dr (lower + softplus(r)) = sigmoid(beta r)
   const [grad] = m.grad((r) => constraints.forward(ref.x, r)[1].sum(), [ref.r])
   await assertClose(grad, ref.r.mul(0.5).sigmoid(), 1e-3, 1e-4)

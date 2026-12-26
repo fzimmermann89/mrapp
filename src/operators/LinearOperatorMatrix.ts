@@ -104,18 +104,18 @@ export class LinearOperatorMatrix extends Operator<Tensor[], Tensor[]> {
   }
 
   /** `other @ this`: applies the linear operator `other` to each output. */
-  rmatmul(other: LinearOperator): LinearOperatorMatrix {
-    return this.map((op) => other.matmul(op))
+  rcompose(other: LinearOperator): LinearOperatorMatrix {
+    return this.map((op) => other.compose(op))
   }
 
   /** Composition with a linear operator applied to each input, or the matrix product with another matrix. */
-  override matmul(other: LinearOperator | LinearOperatorMatrix): LinearOperatorMatrix
-  override matmul<In2 extends Tensor[]>(other: Operator<In2, Output>): Operator<In2, Tensor[]>
-  override matmul(other: Operator<Tensor[], Output>): Operator<Tensor[], Tensor[]> {
-    if (other instanceof LinearOperator) return this.map((op) => op.matmul(other))
-    if (!(other instanceof LinearOperatorMatrix)) return super.matmul(other)
+  override compose(other: LinearOperator | LinearOperatorMatrix): LinearOperatorMatrix
+  override compose<In2 extends Tensor[]>(other: Operator<In2, Output>): Operator<In2, Tensor[]>
+  override compose(other: Operator<Tensor[], Output>): Operator<Tensor[], Tensor[]> {
+    if (other instanceof LinearOperator) return this.map((op) => op.compose(other))
+    if (!(other instanceof LinearOperatorMatrix)) return super.compose(other)
     if (this.shape[1] !== other.shape[0]) throw new Error('OperatorMatrix shapes do not match.')
-    return new LinearOperatorMatrix(this.operators.map((row) => other.operators[0].map((_, j) => row.map((op, k) => op.matmul(other.operators[k][j])).reduce((a, b) => a.add(b)))))
+    return new LinearOperatorMatrix(this.operators.map((row) => other.operators[0].map((_, j) => row.map((op, k) => op.compose(other.operators[k][j])).reduce((a, b) => a.add(b)))))
   }
 
   /** The adjoint: the transposed matrix of the adjoint operators. */
@@ -133,7 +133,7 @@ export class LinearOperatorMatrix extends Operator<Tensor[], Tensor[]> {
       for (let j = 0; j < m; j++) {
         result[j][j] = sum(this.operators.map((row) => row[j].gram))
         for (let k = j + 1; k < m; k++) {
-          result[j][k] = sum(this.operators.map((row) => row[j].H.matmul(row[k])))
+          result[j][k] = sum(this.operators.map((row) => row[j].H.compose(row[k])))
           result[k][j] = result[j][k].H
         }
       }

@@ -30,7 +30,7 @@ It follows the Python package: same classes, names in camelCase, keyword argumen
 What differs:
 
 - Tensors are `float32`, `complex64`, `int32` or `bool`.
-- No operator overloading: `a @ b` is `a.matmul(b)`, `a + b` is `a.add(b)`.
+- No operator overloading: `a @ b` is `a.matmul(b)` for tensors and `A.compose(B)` for operators, `a + b` is `a.add(b)`.
 - Only reading values is asynchronous: `await x.data()`. Algorithms that check convergence are `async`.
 - Memory is freed by `tidy(() => ...)` or `x.dispose()`.
 - Objects that read values during setup are made with `await X.create(...)`.

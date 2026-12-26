@@ -68,7 +68,7 @@ export async function registerImages(fixed: Tensor, moving: Tensor, options: Reg
           maxIterations: splineMaxIterations,
         }),
       )
-      operator = own(await previous.compose(operator))
+      operator = own(await previous.composeGrid(operator))
     }
     return operator
   })

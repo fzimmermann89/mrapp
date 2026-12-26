@@ -16,7 +16,7 @@ const nabla = (): m.operators.FiniteDifferenceOp => new FiniteDifferenceOp([-2, 
 test('pgd matches the Python package', async () => {
   const { kspace, a, b, ...expected } = ref()
   const ones = m.ones([6, 6], 'complex64')
-  const f = new L2NormSquared({ target: kspace }).matmul(fft())
+  const f = new L2NormSquared({ target: kspace }).compose(fft())
   const g = new L1Norm().rmul(0.1)
   await assertClose(await pgd(f, g, ones, { stepsize: 0.4, maxIterations: 5 }), expected.pgd_fixed, 1e-3, 1e-4)
   let stepsize = 0

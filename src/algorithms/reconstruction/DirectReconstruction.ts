@@ -93,7 +93,7 @@ export class DirectReconstruction<O extends DirectReconstructionOptions = Direct
       const image = rightHandSide ?? acquisitionModel.adjoint(data)
       return zeros(image.shape, image.dtype)
     }
-    const weightedAdjoint = acquisitionModel.H.matmul(this.dcfOp)
+    const weightedAdjoint = acquisitionModel.H.compose(this.dcfOp)
     const u = weightedAdjoint.forward(data)
     const v = weightedAdjoint.forward(acquisitionModel.forward(u))
     const numerator = u.vdot(u, [-3, -2, -1], true).real()

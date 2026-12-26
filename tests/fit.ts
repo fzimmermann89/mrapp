@@ -35,7 +35,7 @@ const phase = (m0: Tensor, turns: Tensor): Tensor => mr2.complexFrom(m0.mul(turn
 /** Cardiac fingerprinting with the sliding window average of the reconstruction: 3 images per block. */
 function cmrfModel(): mr2.operators.Operator<Tensor[]> {
   const windows = Array.from({ length: 45 }, (_, i) => Array.from({ length: 20 }, (_, k) => 47 * Math.floor(i / 3) + 10 * (i % 3) + k))
-  return new AveragingOp(0, windows).matmul(new models.CardiacFingerprinting())
+  return new AveragingOp(0, windows).compose(new models.CardiacFingerprinting())
 }
 
 /** Keys of the dictionary: M0, T1 and T2. `quick` takes steps that are 8 times larger. */
@@ -53,7 +53,7 @@ function t1(size: number): Case {
     const dictionary = await new DictionaryMatchOp(model, { indexOfScalingParameter: 0 }).append(mr2.ones([1]), mr2.linspace(0.1, 3, 100))
     const start = dictionary.forward(data.real())
     const constraints = new ConstraintsOp([[null, null], [0.05, 4]])
-    const functional = new MSE({ target: data.abs(), divideByN: false }).matmul(new MagnitudeOp()).matmul(model).matmul(constraints)
+    const functional = new MSE({ target: data.abs(), divideByN: false }).compose(new MagnitudeOp()).compose(model).compose(constraints)
     return constraints.forward(...(await lbfgs(functional, constraints.invert(...start))))
   }
   return { truth, data: mr2.tidy(() => noisy(model.forward(truth[0], truth[1]), 0.02, 1)), solve }
@@ -66,7 +66,7 @@ function t2star(size: number): Case {
   const model = new models.MonoExponentialDecay(mr2.linspace(0.002, 0.04, 8))
   const solve = async (data: Tensor): Promise<Tensor[]> => {
     const constraints = new ConstraintsOp([[null, null], [0.001, 0.2]])
-    const functional = new MSE({ target: data, divideByN: false }).matmul(model).matmul(constraints)
+    const functional = new MSE({ target: data, divideByN: false }).compose(model).compose(constraints)
     const start = [data.select(0, 0), mr2.full(data.shape.slice(1), 0.03)]
     return constraints.forward(...(await lbfgs(functional, constraints.invert(...start))))
   }
@@ -80,7 +80,7 @@ function transient(size: number): Case {
   const model = new models.TransientSteadyStateWithPreparation(mr2.linspace(0, 3, 40), 0.005, { m0ScalingPreparation: -1, delayAfterPreparation: 0.02 })
   const solve = async (data: Tensor): Promise<Tensor[]> => {
     const constraints = new ConstraintsOp([[null, null], [0.05, 3], [NOMINAL_FLIP_ANGLE * 0.5, NOMINAL_FLIP_ANGLE * 1.5]])
-    const functional = new MSE({ target: data, divideByN: false }).matmul(new MagnitudeOp()).matmul(model).matmul(constraints)
+    const functional = new MSE({ target: data, divideByN: false }).compose(new MagnitudeOp()).compose(model).compose(constraints)
     const first = data.select(0, 0)
     const start = [first, mr2.onesLike(first), mr2.full(first.shape, NOMINAL_FLIP_ANGLE)]
     return constraints.forward(...(await lbfgs(functional, constraints.invert(...start))))
@@ -97,7 +97,7 @@ function wasabi(size: number): Case {
   const solve = async (data: Tensor): Promise<Tensor[]> => {
     // the sigmoid also scales the shift in Hz to the order of the other parameters
     const constraints = new ConstraintsOp([[-300, 300], [0.3, 2], [null, null], [0, 5]])
-    const functional = new MSE({ target: data, divideByN: false }).matmul(model).matmul(constraints)
+    const functional = new MSE({ target: data, divideByN: false }).compose(model).compose(constraints)
     const ones = mr2.ones(data.shape.slice(1))
     // the offset of the smallest signal
     const b0Start = offsets.indexSelect(0, data.argmin(0).flatten()).reshape(ones.shape)
@@ -128,7 +128,7 @@ function cmrfFit(size: number, quick = false): Case {
     const dictionary = await new DictionaryMatchOp(model, { indexOfScalingParameter: 0 }).append(...cmrfKeys(quick))
     const start = dictionary.forward(data)
     const constraints = new ConstraintsOp([[null, null], [0.02, 3], [0.002, 0.5]])
-    const functional = new MSE({ target: data, divideByN: false }).matmul(model).matmul(constraints)
+    const functional = new MSE({ target: data, divideByN: false }).compose(model).compose(constraints)
     const maxIterations = quick ? 2 : 10
     return constraints.forward(...(await lbfgs(functional, constraints.invert(...start), { maxIterations, maxEvaluations: maxIterations + 2 })))
   }

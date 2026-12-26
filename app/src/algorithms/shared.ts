@@ -85,7 +85,7 @@ export const densityWeights = (kdata: KData, params: ParamsOf<typeof densityComp
   params.dcf === "pipe" ? DcfData.fromTrajPipe(kdata.traj, kdata.header.encodingMatrix, { nIterations: params.dcf_iterations }) : DcfData.fromTrajVoronoi(kdata.traj);
 
 /** The acquisition operator of a reconstruction, with coil combination if it has sensitivity maps. */
-export const acquisition = ({ fourierOp, csmOp }: mr2.algorithms.reconstruction.Reconstruction): mr2.operators.LinearOperator => (csmOp ? fourierOp.matmul(csmOp) : fourierOp);
+export const acquisition = ({ fourierOp, csmOp }: mr2.algorithms.reconstruction.Reconstruction): mr2.operators.LinearOperator => (csmOp ? fourierOp.compose(csmOp) : fourierOp);
 
 /** Start of the regularized solvers: a few CG steps, the weight relative to the image intensity and the spatial dimensions. */
 export async function initialImage(kdata: KData, params: ParamsOf<typeof common> & ParamsOf<typeof regularized>, context: Context) {

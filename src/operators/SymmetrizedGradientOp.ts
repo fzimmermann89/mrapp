@@ -22,7 +22,7 @@ export class SymmetrizedGradientOp extends LinearOperator {
     this.nDim = dim.length
     const finiteDifferenceOp = new FiniteDifferenceOp(dim, mode, padMode)
     const transposeOp = new RearrangeOp('sym_grad_dim grad_dim ... -> grad_dim sym_grad_dim ...')
-    this.operator = transposeOp.add(1).rmul(0.5).matmul(finiteDifferenceOp)
+    this.operator = transposeOp.add(1).rmul(0.5).compose(finiteDifferenceOp)
   }
 
   forward(v: Tensor): Tensor {

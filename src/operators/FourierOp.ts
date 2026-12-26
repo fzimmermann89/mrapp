@@ -108,7 +108,7 @@ export class FourierOp extends LinearOperator {
     if (!this.cachedGram) {
       const mask = this.cartSamplingOp?.gram.mask
       const supported = !this.nonUniformFastFourierOp || !mask || this.nufftDims.every((d) => mask.shape.at(d) === 1)
-      this.cachedGram = keepCreated(() => (supported ? new FourierGramOp(this) : this.H.matmul(this)))
+      this.cachedGram = keepCreated(() => (supported ? new FourierGramOp(this) : this.H.compose(this)))
     }
     return this.cachedGram
   }
@@ -132,7 +132,7 @@ export class FourierGramOp extends LinearOperator {
       if (nonUniformFastFourierOp && samplingGram.mask && nufftDims.some((d) => samplingGram.mask!.shape.at(d) !== 1)) {
         throw new Error('FourierGramOp does not support non-uniform FFTs combined with Cartesian sampling that differs along the NUFFT dimensions.')
       }
-      this.fastFourierGram = fastFourierOp.H.matmul(samplingGram).matmul(fastFourierOp) as LinearOperator
+      this.fastFourierGram = fastFourierOp.H.compose(samplingGram).compose(fastFourierOp) as LinearOperator
     }
     if (nonUniformFastFourierOp) this.nufftGram = nonUniformFastFourierOp.gram
   }

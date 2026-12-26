@@ -57,7 +57,7 @@ export abstract class LinearOperator extends Operator<[Tensor]> {
 
   /** The self-adjoint Gram operator `H @ this`. */
   get gram(): LinearOperator {
-    return this.H.matmul(this)
+    return this.H.compose(this)
   }
 
   /**
@@ -98,11 +98,11 @@ export abstract class LinearOperator extends Operator<[Tensor]> {
   }
 
   /** Composition `x -> this(other(x))`. Linear if `other` is linear. */
-  override matmul(other: LinearOperator): LinearOperator
-  override matmul(other: LinearOperatorMatrix): LinearOperatorMatrix
-  override matmul<In2 extends Tensor[]>(other: Operator<In2, Output>): Operator<In2>
-  override matmul(other: Operator<Tensor[], Output>): unknown {
-    if (other instanceof LinearOperatorMatrix) return other.rmatmul(this)
+  override compose(other: LinearOperator): LinearOperator
+  override compose(other: LinearOperatorMatrix): LinearOperatorMatrix
+  override compose<In2 extends Tensor[]>(other: Operator<In2, Output>): Operator<In2>
+  override compose(other: Operator<Tensor[], Output>): unknown {
+    if (other instanceof LinearOperatorMatrix) return other.rcompose(this)
     if (other instanceof IdentityOp) return this
     if (this instanceof IdentityOp && other instanceof LinearOperator) return other
     if ((this instanceof ZeroOp && !this.keepShape) || (other instanceof ZeroOp && !other.keepShape)) return new ZeroOp()
@@ -182,7 +182,7 @@ export class LinearOperatorComposition extends LinearOperator {
   }
 
   override get gram(): LinearOperator {
-    return this.operator2.H.matmul(this.operator1.gram).matmul(this.operator2)
+    return this.operator2.H.compose(this.operator1.gram).compose(this.operator2)
   }
 }
 
@@ -228,7 +228,7 @@ export class LinearOperatorElementwiseProductRight extends LinearOperator {
     if (scalar instanceof Tensor) {
       const factor = scalar.conj().mul(scalar)
       // only scalars can be moved outside the linear operator
-      if (scalar.size > 1) return this.operator.H.matmul(this.operator.rmul(factor))
+      if (scalar.size > 1) return this.operator.H.compose(this.operator.rmul(factor))
       return this.operator.gram.rmul(factor)
     }
     return this.operator.gram.rmul(toComplex(scalar).abs() ** 2)

@@ -77,7 +77,7 @@ export async function synthesisDenoising<Image extends Tensor | IData>(
     previous = current.detach()
     return proceed !== 0
   }
-  codes = await pgd(new L2NormSquared({ target: image.sub(baseline) }).matmul(synthesisOperator).rmul(0.5), new L1Norm({ weight }), codes, {
+  codes = await pgd(new L2NormSquared({ target: image.sub(baseline) }).compose(synthesisOperator).rmul(0.5), new L1Norm({ weight }), codes, {
     maxIterations,
     stepsize,
     backtrackFactor: 0.5,
