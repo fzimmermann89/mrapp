@@ -229,6 +229,9 @@ test('trajectory calculators and the detection of trajectory types match Python'
     const types = Array.from(await ref[`traj_${name}_types`].data())
     assert.deepEqual([...(await traj.typeAlongKzyx()), ...(await traj.typeAlongK210())], types, `types of ${name}`)
   }
+  // a single value between the points of the grid
+  const between = new KTrajectory(m.zeros([1, 1, 1, 1, 1]), m.full([1, 1, 1, 1, 1], 0.5), arange(-4, 4).reshape([1, 1, 1, 1, 8]))
+  assert.deepEqual([...(await between.typeAlongKzyx()), ...(await between.typeAlongK210())], [3, 1, 2, 3, 3, 2])
   const radial = trajectories.radial
   assert.deepEqual(radial.asTensor().shape, [3, 1, 1, 1, 6, 8])
   const stacked = stack([radial.ky, radial.kx, m.zeros([1, 1, 1, 6, 8])])

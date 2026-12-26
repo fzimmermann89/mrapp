@@ -283,7 +283,11 @@ function readAcquisitions({ module, file }: OpenFile, path: string): IsmrmrdAcqu
     start += rows
     batch = Math.max(1, Math.min(BATCH_ROWS, Math.floor((BATCH_BYTES * rows) / Math.max(copied, 1))))
   }
-  return { length, ...head, data: arrays[0], traj: arrays[1] } as unknown as IsmrmrdAcquisitions
+  const acquisitions = { length, ...head, data: arrays[0], traj: arrays[1] } as unknown as IsmrmrdAcquisitions
+  const { data, traj, number_of_samples: samples, active_channels: channels, trajectory_dimensions: dimensions } = acquisitions
+  const truncated = data.findIndex((values, a) => values.length !== 2 * channels[a] * samples[a] || traj[a].length !== dimensions[a] * samples[a])
+  if (truncated >= 0) throw new Error(`The data or the trajectory of acquisition ${truncated} do not have the size given in its header`)
+  return acquisitions
 }
 
 /** The header is a string of bytes that the file may declare as ASCII although it is UTF-8. */
@@ -307,7 +311,7 @@ function readXml(file: H5File, path: string): string {
  * @param source - The file.
  * @param options - See {@link ReadIsmrmrdOptions}.
  * @returns Names of the dataset groups, the header as XML and parsed, and the acquisitions.
- * @throws If the dataset group does not exist.
+ * @throws If the dataset group does not exist or an acquisition is truncated.
  */
 export async function readIsmrmrd(source: IsmrmrdSource, options: ReadIsmrmrdOptions = {}): Promise<IsmrmrdFile> {
   const opened = await openHdf5(source)

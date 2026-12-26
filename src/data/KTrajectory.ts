@@ -121,7 +121,7 @@ export class KTrajectory extends Dataclass {
    * Type of the trajectory along kz-ky-kx. Reads values back.
    *
    * @returns Bit flags of `TrajType` for kz, ky and kx: `ONGRID` if all positions of the coordinate are integers
-   *   within `gridDetectionTolerance`, `SINGLEVALUE` if the coordinate has a single value.
+   *   within `gridDetectionTolerance`, `SINGLEVALUE` if the coordinate has a single value, which may lie off the grid.
    */
   async typeAlongKzyx(): Promise<[TrajType, TrajType, TrajType]> {
     return (await this.trajTypes(this.gridDetectionTolerance))[0]
@@ -147,16 +147,14 @@ export class KTrajectory extends Dataclass {
     const flags = tidy(() => stack([this.kz, this.ky, this.kx].map((ks) => ks.sub(ks.round()).abs().le(tolerance).all())))
     const onGrid = await flags.data()
     flags.dispose()
-    const matrix = [this.kz, this.ky, this.kx].map((ks, ind) =>
-      [-3, -2, -1].map((dim) => {
-        let type: number = onGrid[ind] ? TrajType.ONGRID : TrajType.NONE
-        if (ks.shape.at(dim) === 1) type |= TrajType.SINGLEVALUE | TrajType.ONGRID
-        return type
-      }),
-    )
-    const and = (values: number[]): number => values.reduce((a, b) => a & b)
-    const typeZyx = matrix.map(and) as [TrajType, TrajType, TrajType]
-    const type210 = [0, 1, 2].map((dim) => and(matrix.map((row) => row[dim]))) as [TrajType, TrajType, TrajType]
+    // for each coordinate and k-space dimension: whether the coordinate changes along the dimension
+    const changes = [this.kz, this.ky, this.kx].map((ks) => [-3, -2, -1].map((dim) => ks.shape.at(dim) !== 1))
+    const type = (single: boolean, grid: boolean): number => (single ? TrajType.SINGLEVALUE : 0) | (grid ? TrajType.ONGRID : 0)
+    const typeZyx = changes.map((along, k) => type(!along.includes(true), Boolean(onGrid[k]))) as [TrajType, TrajType, TrajType]
+    const type210 = [0, 1, 2].map((dim) => {
+      const changing = [0, 1, 2].filter((k) => changes[k][dim])
+      return type(!changing.length, changing.every((k) => onGrid[k]))
+    }) as [TrajType, TrajType, TrajType]
     return [typeZyx, type210]
   }
 
