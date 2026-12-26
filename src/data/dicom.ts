@@ -1,7 +1,10 @@
 /** Writing of DICOM files: the elements of an MR image as a Part 10 file in Explicit VR Little Endian. */
 
+/** SOP class UID of the MR Image Storage. */
 const MR_IMAGE_STORAGE = '1.2.840.10008.5.1.4.1.1.4'
+/** UID of the transfer syntax Explicit VR Little Endian. */
 const EXPLICIT_VR_LITTLE_ENDIAN = '1.2.840.10008.1.2.1'
+/** UID that identifies this implementation in the file meta information. */
 const IMPLEMENTATION_CLASS_UID = '2.25.221938497360371459882644781437215860014'
 
 /** Tag and value representation of the elements that can be written. */
@@ -62,12 +65,14 @@ export type DicomValue = string | number | readonly number[] | readonly Dataset[
 /** A DICOM data set: values by the keyword of their element. */
 export type Dataset = { [K in keyof typeof DICTIONARY]?: DicomValue }
 
+/** The bytes of all parts, one after the other. */
 const concatenate = (parts: Uint8Array[]): Uint8Array => {
   const result = new Uint8Array(parts.reduce((n, part) => n + part.length, 0))
   parts.reduce((offset, part) => (result.set(part, offset), offset + part.length), 0)
   return result
 }
 
+/** Unsigned integers of 2 or 4 bytes each in the byte order of the host, which has to be little endian. */
 const integers = (values: number[], bytes: 2 | 4): Uint8Array => new Uint8Array((bytes === 2 ? Uint16Array : Uint32Array).from(values).buffer)
 
 /** A number as decimal string of at most 16 characters. */
@@ -77,6 +82,7 @@ function decimalString(value: number): string {
   return text
 }
 
+/** Encode the value of an element with the value representation `vr`, padded to an even length. */
 function encodeValue(vr: string, value: DicomValue): Uint8Array {
   if (vr === 'SQ') return concatenate((value as Dataset[]).map(encodeDataset).flatMap((item) => [integers([0xfffe, 0xe000], 2), integers([item.length], 4), item]))
   if (value instanceof Uint8Array || value instanceof Uint16Array) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
@@ -86,7 +92,13 @@ function encodeValue(vr: string, value: DicomValue): Uint8Array {
   return Uint8Array.from(text.padEnd(text.length + (text.length % 2), vr === 'UI' ? '\0' : ' '), (char) => char.charCodeAt(0))
 }
 
-/** Encode the elements of a data set in the order of their tags. */
+/**
+ * Encode the elements of a data set in the order of their tags, in Explicit VR Little Endian.
+ *
+ * @param dataset - Values by the keyword of their element. Several values of an element are given as a list;
+ *   sequences as a list of data sets, which are written with explicit lengths.
+ * @returns The encoded elements.
+ */
 export function encodeDataset(dataset: Dataset): Uint8Array {
   const elements = (Object.entries(dataset) as [keyof typeof DICTIONARY, DicomValue][])
     .map(([keyword, value]) => [...DICTIONARY[keyword], value] as const)
@@ -100,14 +112,22 @@ export function encodeDataset(dataset: Dataset): Uint8Array {
   return concatenate(elements)
 }
 
-/** A new unique identifier, derived from a random UUID. */
+/**
+ * Generate a new unique identifier.
+ *
+ * @returns UID `2.25.<n>` with the decimal value `n` of a random UUID.
+ */
 export const generateUid = (): string => `2.25.${BigInt(`0x${crypto.randomUUID().replaceAll('-', '')}`)}`
 
 /**
  * Encode a data set as DICOM file.
  *
- * The file starts with the preamble, `DICM` and the file meta information, which names the `SOPInstanceUID` of
- * the data set. The data set is written in Explicit VR Little Endian.
+ * The file starts with the preamble of 128 zero bytes, `DICM` and the file meta information, which names the
+ * `SOPInstanceUID` of the data set. The data set is written in Explicit VR Little Endian.
+ *
+ * @param dataset - The data set, which has to hold a `SOPInstanceUID`.
+ * @param sopClassUid - SOP class of the file. Default: MR Image Storage.
+ * @returns The content of the file.
  */
 export function encodeDicom(dataset: Dataset, sopClassUid = MR_IMAGE_STORAGE): Uint8Array {
   const meta = encodeDataset({

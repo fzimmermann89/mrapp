@@ -9,21 +9,33 @@ import { Tensor, stack, tensor } from '../../tensor/index.ts'
 import { normalizeIndex, unsqueezeRight } from '../../utils/reshape.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 
+/** Options of {@link totalVariationDenoising}. */
 export interface TotalVariationDenoisingOptions {
-  /** Initial image, by default the noisy image. */
+  /** Initial image. Default: the noisy image `y`. */
   initialImage?: Tensor
-  /** Maximum number of PDHG iterations. */
+  /** Maximum number of PDHG iterations. Default 100. */
   maxIterations?: number
-  /** Tolerance of the relative change of the image. With zero all iterations are run. */
+  /**
+   * Tolerance of PDHG for the relative change of the primal solution. Default 0, for which `maxIterations`
+   * iterations are run.
+   */
   tolerance?: number
 }
 
 /**
- * Total variation denoising: solves `min_x ||x - y||_2^2 + sum_i l_i ||nabla_i x||_1` with PDHG.
+ * Apply total variation denoising.
  *
- * `nabla_i` are forward finite differences along the dimensions `regularizationDim` and `l_i` the
- * `regularizationWeight`: one value for all dimensions or one scalar per dimension. The result has the type and
- * shape of `idata`, a tensor or an `IData`, whose header is kept.
+ * Solves `min_x ||x - y||_2^2 + sum_i l_i ||nabla_i x||_1` with {@link pdhg}. `y` is the given noisy image, `l_i`
+ * are the strengths of the regularization along the different dimensions and `nabla_i` is the forward finite
+ * difference along dimension `i`. Real and imaginary parts of complex differences are penalized separately.
+ *
+ * @param idata - Noisy image, as a tensor or an `IData`.
+ * @param regularizationDim - Dimensions `i` along which the total variation regularization is applied.
+ * @param regularizationWeight - Strengths `l_i` of the regularization. A single number is used for all dimensions;
+ *   a list needs one scalar per dimension of `regularizationDim`.
+ * @param options - See {@link TotalVariationDenoisingOptions}.
+ * @returns Denoised image of the type and shape of `idata`. For an `IData` the header is kept.
+ * @throws If dimensions and weights differ in length or a dimension is repeated.
  */
 export async function totalVariationDenoising<Image extends Tensor | IData>(
   idata: Image,

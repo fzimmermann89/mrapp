@@ -3,14 +3,23 @@ import { Complex, cat, eigh, einsum, sizeOf, tensor, tidy, where } from '../../t
 import type { Tensor } from '../../tensor/index.ts'
 import { slidingWindow } from '../../utils/slidingWindow.ts'
 
+/** Options of {@link espirit}. */
 export interface EspiritOptions {
-  /** Relative singular value cutoff of the calibration kernels, as in SigPy. For BART `ecalib -t t` use `sqrt(t)`. Default 0.02. */
+  /**
+   * Relative singular value cutoff of the calibration kernels, as in SigPy: kernels with
+   * `s_i / s_max > singularValueThreshold` are retained. BART thresholds the relative eigenvalues of the calibration
+   * Gram matrix: for BART `ecalib -t t` use `sqrt(t)`, e.g. about 0.141421 for `-t 0.02`. The eigendecomposition of
+   * the Gram matrix loses precision for very small cutoffs. In `[0, 1]`, default 0.02.
+   */
   singularValueThreshold?: number
-  /** Edge size of the calibration kernel. Default 6. */
+  /** Edge size of the calibration kernel, i.e. of the scanning window, clipped to the size of the data. Default 6. */
   kernelWidth?: number
-  /** Maps with eigenvalues at or below this value are set to zero. Default 0.8. */
+  /**
+   * Eigenvalue cutoff of the support of the maps, independent of the kernel cutoff. Maps with eigenvalues at or
+   * below this value are set to zero. In `[0, 1]`, default 0.8.
+   */
   cropThreshold?: number
-  /** Number of power iterations. Default 10. */
+  /** Number of iterations of the power method. Default 10. */
   nIterations?: number
 }
 
@@ -26,12 +35,28 @@ function espiritCorrelations(kernels: Tensor): Tensor {
 }
 
 /**
- * Coil sensitivity maps `(coils, *imgShape.zyx)` from Cartesian calibration k-space `(coils, kz, ky, kx)` using ESPIRiT.
+ * Calculate coil sensitivity maps using the ESPIRiT method [UEC2013].
  *
- * The kernels are the eigenvectors of the Gram matrix of all calibration patches above the singular value
- * threshold. The map in each voxel is the dominant eigenvector of the kernel covariance, found by power
- * iterations and with the phase of the first coil removed. The image is processed in slabs along its largest
- * axis to limit memory.
+ * This is for a single set of Cartesian coil k-space data; apply it to each set individually, or use
+ * `CsmData.fromKDataEspirit`, which does this for a whole dataset. The implementation is inspired by
+ * `sigpy.mri.app.EspiritCalib`.
+ *
+ * The kernels are the eigenvectors of the Gram matrix of all calibration patches of `kernelWidth` whose singular
+ * value is above the threshold. The map in each voxel is the dominant eigenvector of the kernel covariance, found
+ * by power iterations and normalized to unit norm over the coils, with the phase of the first coil removed. Voxels
+ * with a dominant eigenvalue at or below `cropThreshold` are zero. Covariance and power iterations are evaluated
+ * in slabs along the largest image axis to limit the working memory.
+ *
+ * References:
+ * - [UEC2013] Uecker M, Lai P, Murphy MJ, Virtue P, Elad M, Pauly JM, Vasanawala SS, Lustig M (2013) ESPIRiT - an
+ *   eigenvalue approach to autocalibrating parallel MRI: Where SENSE meets GRAPPA. MRM
+ *
+ * @param coilKSpace - Cartesian calibration k-space of each coil, shape `(coils, kz, ky, kx)`.
+ * @param imgShape - Shape of the reconstructed image.
+ * @param options - See {@link EspiritOptions}.
+ * @returns Coil sensitivity maps, shape `(coils, *imgShape.zyx)`.
+ * @throws If `coilKSpace` is not a nonempty 4D tensor, if an option is out of its range, or if the image is
+ *   smaller than the calibration kernel.
  */
 export function espirit(coilKSpace: Tensor, imgShape: SpatialDimension<number>, options: EspiritOptions = {}): Tensor {
   const { singularValueThreshold = 0.02, kernelWidth = 6, cropThreshold = 0.8, nIterations = 10 } = options

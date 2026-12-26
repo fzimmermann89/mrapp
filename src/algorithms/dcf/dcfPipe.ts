@@ -3,9 +3,13 @@ import type { Tensor } from '../../tensor/index.ts'
 
 /** Width in grid points of the spreading kernel, which is the kernel of FINUFFT for a tolerance of 1e-6. */
 const WIDTH = 7
+/** Band limit of the prolate spheroidal kernel. */
 const BETA = Math.PI * WIDTH * 0.75 - 0.05
+/** Number of intervals of the lookup table of the kernel, which is interpolated linearly. */
 const TABLE_SIZE = 2 ** 14
+/** Smallest normal float32, the lower bound of the denominators. */
 const TINY = 1.1754943508222875e-38
+/** The tabulated kernel, computed when first needed. */
 let kernelTable: Float64Array | undefined
 
 /**
@@ -115,16 +119,30 @@ function pipeWeights(coordinates: readonly ArrayLike<number>[], sizes: readonly 
 }
 
 /**
- * Positive real Pipe density compensation.
+ * Calculate positive real Pipe density compensation [1].
  *
  * Iterates `w <- w / |G^H G w|`, starting from ones, where `G` spreads the samples onto a periodic Cartesian grid
- * with `max(32, ceil(oversampling * size))` points along each direction. Runs on the host.
+ * with the kernel that FINUFFT uses for a tolerance of 1e-6. Only spreading and interpolation are used, without
+ * FFTs or deconvolution. The computation runs on the host in double precision, after reading the trajectory back.
  *
- * `traj` are coordinates in units of the encoded grid with shape `(*batch, directions, k2, k1, k0)`; leading
- * dimensions are independent trajectories. An unbatched input can omit leading singleton sample axes, e.g.
- * `(directions, k1, k0)`. `encodingMatrix` are the one to three encoded matrix sizes in the order of the
- * directions; the coordinates have these periods. Returns weights `(*batch, k2, k1, k0)`; the samples of a fully
- * sampled Cartesian grid have a weight of one.
+ * The weights are scaled such that the samples of a fully sampled Cartesian grid have a weight of one. The Python
+ * package instead scales the weights of each trajectory to sum to the product of the encoding matrix.
+ *
+ * References:
+ * - [1] Pipe JG, Menon P (1999) Sampling density compensation in MRI: Rationale and an iterative numerical
+ *   solution. Magn. Reson. Med. 41, 179-186.
+ *
+ * @param traj - Float32 coordinates in units of the encoded grid, shape `(*batch, directions, k2, k1, k0)` with one
+ *   to three directions. Leading dimensions are independent trajectories. An unbatched input can omit leading
+ *   singleton sample axes, e.g. `(directions, k1, k0)`.
+ * @param encodingMatrix - Encoded matrix sizes in the order of the coordinate directions. The coordinates have
+ *   these periods. Each given direction contributes to the normalization, also a constant one.
+ * @param options.nIterations - Number of reciprocal iterations, at least one. Default 10.
+ * @param options.oversampling - Size of the grid relative to the encoding matrix, at least one. Each grid axis has
+ *   `max(32, ceil(oversampling * size))` points; the minimum accommodates the support of the kernel. Default 2.
+ * @returns Weights of shape `(*batch, k2, k1, k0)`. Omitted singleton sample axes stay omitted.
+ * @throws If the number of directions does not match `encodingMatrix`, an option is out of range, the trajectory
+ *   is not finite float32, or the weights are not finite and positive.
  */
 export async function dcfPipe(traj: Tensor, encodingMatrix: readonly number[], options: { nIterations?: number; oversampling?: number } = {}): Promise<Tensor> {
   const { nIterations = 10, oversampling = 2.0 } = options

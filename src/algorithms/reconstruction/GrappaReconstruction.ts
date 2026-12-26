@@ -14,12 +14,13 @@ import { slidingWindow } from '../../utils/slidingWindow.ts'
 import { csmWalsh, Reconstruction } from './Reconstruction.ts'
 import type { CsmCalculation } from './Reconstruction.ts'
 
+/** Options of `GrappaReconstruction.create`. */
 export interface GrappaReconstructionOptions {
   /** Ridge strength of the calibration, relative to the mean source energy, see `calibrate`. Default 0.01. */
   regularization?: number
   /**
-   * Maps or operator for the coil combination, or their calculation from the completed coil images. `null`
-   * returns the coil images. By default Walsh's method.
+   * Maps or operator for the coil combination, or a function that calculates the maps from the completed coil
+   * images. `null` returns the separate coil images. By default Walsh's method.
    */
   csm?: CsmCalculation | CsmData | SensitivityOp | null
 }
@@ -27,12 +28,22 @@ export interface GrappaReconstructionOptions {
 /** Positions of the selected elements of a mask. */
 const selected = (mask: ArrayLike<number | boolean>): number[] => Array.from(mask, (value, i) => (value ? i : -1)).filter((i) => i >= 0)
 
-/** Calibrate GRAPPA kernels, interpolate the missing points of a Cartesian k-space and reconstruct the images. */
+/**
+ * Cartesian GRAPPA reconstruction.
+ *
+ * Calibrates GRAPPA kernels on fully sampled calibration data, interpolates the missing points of a Cartesian
+ * k-space from their acquired neighbours and reconstructs the images by an inverse FFT. Missing points with the
+ * same pattern of acquired neighbours share a kernel.
+ *
+ * Instances are made with `await GrappaReconstruction.create(kdata, acs, kernelSize)`. `prepareAcs` extracts
+ * calibration data from an acquisition.
+ */
 export class GrappaReconstruction extends Reconstruction {
   /** Calibration data in the coil basis of the acquisition, shape `(..., coils, kz, ky, kx)`. */
   acs: Tensor
   /** Widths of the kernel neighbourhood in z, y, x. */
   kernelSize: readonly [number, number, number]
+  /** Ridge strength of the calibration, relative to the mean source energy. */
   regularization: number
   /** Fitted kernels, one per source pattern, shape `(patterns, ..., coils, coils, *kernelSize)`. */
   kernels!: Tensor
@@ -44,9 +55,12 @@ export class GrappaReconstruction extends Reconstruction {
   sources!: Int32Array[]
   /** The grid positions that all kernels fill, in the order of the kernels. */
   private filled!: Int32Array
+  /** Selects the acquired samples from the encoded Cartesian grid `(..., coils, kz, ky, kx)`. */
   samplingOp!: CartesianSamplingOp
+  /** FFT from images to the full encoded Cartesian grid. */
   imageFourierOp!: FastFourierOp
 
+  /** Use `create`, which also calibrates the kernels. */
   protected constructor(acs: Tensor, kernelSize: readonly [number, number, number], regularization = 0.01) {
     super()
     this.acs = acs
@@ -55,14 +69,19 @@ export class GrappaReconstruction extends Reconstruction {
   }
 
   /**
-   * Create the reconstruction and calibrate its kernels.
+   * Create the reconstruction and calibrate its kernels, which are reused for all data with the same pattern.
    *
-   * `kdata` is a Cartesian acquisition that defines the encoding grid and the sampling pattern, which all
-   * batches share and in which no sample repeats. `acs` is fully sampled Cartesian calibration data
-   * `(..., coils, kz, ky, kx)` in the same coil basis and frequency spacing; its batch dimensions broadcast to
-   * those of the data. `kernelSize` holds the odd widths of the neighbourhood in z, y, x, with a z width of one
-   * for 2D data. At the boundary only acquired sources inside the grid enter the fit, and every missing point
-   * needs an acquired neighbour.
+   * @param kdata - Cartesian acquisition that defines the encoding grid and the sampling pattern. All batches have
+   *   to share the pattern, and samples must not repeat.
+   * @param acs - Fully sampled Cartesian calibration data, shape `(..., coils, kz, ky, kx)`, in the same coil basis
+   *   and frequency spacing as `kdata`. Its batch dimensions broadcast to those of the data.
+   * @param kernelSize - Positive odd widths of the neighbourhood in z, y, x. Use a z width of one for 2D
+   *   acquisitions. At the boundary only acquired sources inside the grid enter the fit. Every missing point needs
+   *   an acquired neighbour.
+   * @param options - See {@link GrappaReconstructionOptions}.
+   * @returns The calibrated reconstruction.
+   * @throws If the data are not Cartesian, the samples repeat or differ between batches, the calibration data do
+   *   not match, or a missing point has no acquired neighbour within the kernel.
    */
   static async create(kdata: KData, acs: Tensor, kernelSize: readonly [number, number, number], options: GrappaReconstructionOptions = {}): Promise<GrappaReconstruction> {
     const { regularization = 0.01, csm } = options
@@ -75,13 +94,21 @@ export class GrappaReconstruction extends Reconstruction {
   }
 
   /**
-   * Fit a GRAPPA kernel from fully sampled Cartesian calibration data `(..., coils, kz, ky, kx)`.
+   * Fit a GRAPPA kernel from fully sampled Cartesian calibration data.
    *
-   * `sourcePattern` is a boolean 3D neighbourhood with odd widths. True selects an acquired source offset; the
-   * center is the target and has to be false. Only complete windows of the ACS are used and leading dimensions
-   * are calibrated independently. `regularization` is the ridge strength relative to the mean diagonal of
-   * `S^H S` of the source matrix `S`; zero uses the pseudoinverse. Batches without source energy give zero
-   * kernels. Returns the kernel `(..., coilsOut, coilsIn, *kernelSize)`, zero at unused offsets.
+   * The kernel `w` minimizes `||S w - t||_2^2 + r ||w||_2^2` over all complete windows of the calibration data,
+   * with the sources `S` at the offsets of the pattern in all coils and the targets `t` at the center of the
+   * windows.
+   *
+   * @param acs - Fully sampled Cartesian calibration data, shape `(..., coils, kz, ky, kx)`. Leading dimensions are
+   *   calibrated independently.
+   * @param sourcePattern - Boolean 3D neighbourhood with positive odd widths. True selects an acquired source
+   *   offset; the center is the target and has to be false.
+   * @param options.regularization - Nonnegative ridge strength, relative to the mean diagonal of `S^H S`. Zero uses
+   *   the minimum-norm pseudoinverse. Batches without source energy give zero kernels. Default 0.01.
+   * @returns Complex kernel of shape `(..., coilsOut, coilsIn, *kernelSize)`, zero at unused offsets.
+   * @throws If the pattern is not 3D with odd widths, includes its center or selects no source, or if the
+   *   regularization is negative or not finite.
    */
   static calibrate(acs: Tensor, sourcePattern: BoolMask, options: { regularization?: number } = {}): Tensor {
     const { regularization = 0.01 } = options
@@ -117,7 +144,17 @@ export class GrappaReconstruction extends Reconstruction {
     })
   }
 
-  /** Update the Cartesian sampling operators for the grid and sampling pattern of `kdata` and recalibrate from the stored ACS. */
+  /**
+   * Update the Cartesian sampling operators and recalibrate the kernels from the stored calibration data.
+   *
+   * If the validation or the calibration fails, the reconstruction keeps its previous state. The density
+   * compensation is not used and not updated.
+   *
+   * @param kdata - Acquisition that defines the new encoding grid and sampling pattern.
+   * @returns This reconstruction.
+   * @throws If the data are not Cartesian, the samples repeat or differ between batches, or the calibration data
+   *   do not match in coils or batch dimensions.
+   */
   override async recalculateFourierOp(kdata: KData): Promise<this> {
     const typeAlongKzyx = await kdata.traj.typeAlongKzyx()
     if (!typeAlongKzyx.every((type) => type & TrajType.ONGRID)) throw new Error('GRAPPA reconstruction requires Cartesian data.')
@@ -193,8 +230,10 @@ export class GrappaReconstruction extends Reconstruction {
   }
 
   /**
-   * Fill the encoded Cartesian grid `(..., coils, kz, ky, kx)` for data with the trajectory and coil basis used
-   * for the calibration. Acquired samples are preserved.
+   * Fill the encoded Cartesian grid. Acquired samples are preserved exactly.
+   *
+   * @param kdata - Data with the trajectory and coil basis used for the calibration.
+   * @returns Completed k-space, shape `(..., coils, kz, ky, kx)`.
    */
   interpolate(kdata: KData): Tensor {
     return tidy(() => {
@@ -224,10 +263,15 @@ export class GrappaReconstruction extends Reconstruction {
   }
 
   /**
-   * Update the coil sensitivities from the GRAPPA-completed images of `kdata`.
+   * Update the coil sensitivities in place from GRAPPA-completed images.
    *
-   * `noise` has to be `null` or `false`: for prewhitening, transform acquisition and ACS together before the
-   * calibration.
+   * @param kdata - Acquisition with the trajectory and coil basis used for the calibration.
+   * @param csmCalculation - Function that calculates the maps from the completed coil images. Default: Walsh's
+   *   method.
+   * @param noise - Has to be `null` or `false`. For prewhitening, transform acquisition and calibration data
+   *   together before calibrating the kernels.
+   * @returns This reconstruction.
+   * @throws If noise is given or the reconstruction has noise and `noise` is not `false`.
    */
   override async recalculateCsm(kdata: KData, csmCalculation: CsmCalculation = csmWalsh, noise: KNoise | false | null = null): Promise<this> {
     if (noise !== false && (noise !== null || this.noise !== null)) throw new Error('Prewhiten acquisition and ACS together before calibrating GRAPPA.')
@@ -235,7 +279,12 @@ export class GrappaReconstruction extends Reconstruction {
     return this
   }
 
-  /** Interpolate and reconstruct data with the calibrated sampling pattern, combined with the coil sensitivities if there are any. */
+  /**
+   * Interpolate and reconstruct data with the calibrated sampling pattern.
+   *
+   * @param kdata - Data with the trajectory and coil basis used for the calibration.
+   * @returns The reconstructed image, combined with the coil sensitivities if there are any.
+   */
   async forward(kdata: KData): Promise<IData> {
     const csmOp = this.csmOp
     const image = await this.coilImages(kdata)

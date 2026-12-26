@@ -6,25 +6,38 @@ import { normalizeIndex } from '../../utils/reshape.ts'
 import { vectorNorm } from '../../utils/vectorNorm.ts'
 import { extrapolateCsm } from './extrapolate.ts'
 
+/** Options of {@link walsh}. */
 export interface WalshOptions {
-  /** Resolve the phase ambiguity of the eigenvectors relative to the data. Default true. */
+  /** Resolve the phase ambiguity of the eigenvectors relative to the data [INA2013]. Default `true`. */
   alignPhase?: boolean
-  /** Extrapolate the maps into low-signal regions. */
+  /** Extrapolate the estimated maps into low-signal regions, see {@link extrapolateCsm}. Default `false`. */
   extrapolate?: boolean
   /**
-   * Leading dimension over which the coil covariances are summed, e.g. echoes. It is kept as a singleton and the
-   * phase alignment uses the first image along it.
+   * Leading dimension over which the coil covariance matrices are summed, e.g. an echo axis. It is kept as a
+   * singleton in the output. The phase alignment uses the first image along it, without complex averaging.
    */
   poolDim?: number
 }
 
-/** The widths of a smoothing filter in z, y, x; a number is used for all directions with more than one voxel. */
+/**
+ * Widths of a smoothing filter along z, y and x.
+ *
+ * @param smoothingWidth - Widths per direction, returned as they are, or one number for all directions.
+ * @param nZ - Number of slices. A number is not used along z if there is only one slice; the width there is 1.
+ * @returns The widths in voxels.
+ */
 export function smoothingWidths(smoothingWidth: SpatialDimension<number> | number, nZ: number): SpatialDimension<number> {
   if (typeof smoothingWidth !== 'number') return smoothingWidth
   return new SpatialDimension(nZ > 1 ? smoothingWidth : 1, smoothingWidth, smoothingWidth)
 }
 
-/** Scale maps `(..., coils, z, y, x)` to unit norm over the coils. Voxels without signal get one in the first coil. */
+/**
+ * Normalize coil sensitivity maps to unit 2-norm over the coils.
+ *
+ * @param csm - Coil sensitivity maps, shape `(..., coils, z, y, x)`.
+ * @returns Normalized maps of the same shape. Voxels with a vanishing or non-finite norm are one in the first coil
+ *   and zero in the others.
+ */
 export function normalizeCsm(csm: Tensor): Tensor {
   const eps = 1e-12
   const nCoils = csm.shape.at(-4)!
@@ -34,10 +47,34 @@ export function normalizeCsm(csm: Tensor): Tensor {
 }
 
 /**
- * Coil sensitivity maps `(..., coils, z, y, x)` from coil images of the same shape using Walsh's method.
+ * Calculate coil sensitivity maps using Walsh's method [WAL2000].
  *
- * The covariance of the coils in each voxel is smoothed with a uniform filter of `smoothingWidth` and its
- * dominant eigenvector, found by power iterations, is the sensitivity map.
+ * The maps are computed from complex coil images, assuming sensitivities that change slowly in space. The
+ * algorithm follows these steps:
+ *
+ * 1. Compute the covariance matrix of the coil images in each voxel, which captures the relation of the signals
+ *    of the coils.
+ * 2. Smooth the covariance matrices over space with a uniform filter of `smoothingWidth`, to reduce noise and
+ *    enforce spatial consistency.
+ * 3. Approximate the dominant eigenvector of the covariance matrix in each voxel by 10 power iterations.
+ * 4. Normalize the eigenvectors to unit 2-norm over the coils.
+ * 5. With `alignPhase`, align the global phase of the eigenvectors to a reference derived from the coil data
+ *    [INA2013]. This prevents phase singularities, which cause destructive interference when the maps are
+ *    interpolated or downsampled.
+ *
+ * Leading dimensions are processed independently. Use `CsmData` to keep the maps together with their header.
+ *
+ * References:
+ * - [WAL2000] Walsh DO, Gmitro AF, Marcellin MW (2000) Adaptive reconstruction of phased array MR imagery. MRM 43
+ * - [INA2013] Inati S, Hansen M, Kellman P (2013) A solution to the phase problem in adaptive coil combination.
+ *   Proceedings of the 21st Annual Meeting of ISMRM, Salt Lake City, USA, 2672.
+ *
+ * @param coilImages - Images of each coil element, shape `(..., coils, z, y, x)`.
+ * @param smoothingWidth - Width in voxels of the smoothing filter along z, y and x. A number is used for y and x,
+ *   and for z if there is more than one slice.
+ * @param options - See {@link WalshOptions}.
+ * @returns Coil sensitivity maps, shape `(..., coils, z, y, x)`, with `poolDim` reduced to size one if given.
+ * @throws If `poolDim` is not a leading dimension.
  */
 export function walsh(coilImages: Tensor, smoothingWidth: SpatialDimension<number> | number, options: WalshOptions = {}): Tensor {
   const { alignPhase = true, extrapolate = false } = options

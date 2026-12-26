@@ -26,15 +26,24 @@ function cells1d(values: ArrayLike<number>): Float32Array {
 
 /** Sites `(count, dim)` sorted into the cells of a uniform grid that has about one cell per site. */
 class SiteGrid {
+  /** Coordinates of the sites, `dim` values per site. */
   readonly points: Float64Array
+  /** Number of coordinates of a site. */
   readonly dim: number
+  /** Number of grid cells along each direction. */
   readonly perDim: number
+  /** Edge length of a grid cell. */
   readonly cellSize: number
+  /** Smallest coordinate of the sites along each direction. */
   private readonly low: number[]
+  /** Start of the sites of each grid cell in `order`, with the number of sites as last entry. */
   private readonly start: Int32Array
+  /** Indices of the sites, sorted by grid cell. */
   private readonly order: Int32Array
+  /** Flat index of the grid cell of each site. */
   private readonly cellOf: Int32Array
 
+  /** Sort the sites `points`, which holds `dim` coordinates per site, into the grid. */
   constructor(points: Float64Array, dim: number) {
     const count = points.length / dim
     const along = (k: number): Float64Array => points.filter((_, i) => i % dim === k)
@@ -53,6 +62,7 @@ class SiteGrid {
     this.cellOf.forEach((cell, i) => (this.order[next[cell]++] = i))
   }
 
+  /** Index along direction `k` of the grid cell that contains the coordinate `x`. */
   private cell(x: number, k: number): number {
     return Math.min(this.perDim - 1, Math.max(0, Math.floor((x - this.low[k]) / this.cellSize)))
   }
@@ -90,6 +100,7 @@ class SiteGrid {
   }
 }
 
+/** Corners (u, v) of the square with half side one, in the order of a polygon. */
 const SQUARE = [-1, -1, 1, -1, 1, 1, -1, 1]
 /** Outward normals of the faces of a cube. */
 const NORMALS = [0, 1, 2, 3, 4, 5].map((f) => [0, 1, 2].map((k) => (k === f >> 1 ? 2 * (f % 2) - 1 : 0)))
@@ -99,6 +110,7 @@ const NORMALS = [0, 1, 2, 3, 4, 5].map((f) => [0, 1, 2].map((k) => (k === f >> 1
  * by its faces in 3D. Coordinates are relative to the site. The buffers are reused for all cells.
  */
 class Cell {
+  /** 2 for a polygon, 3 for a polyhedron. */
   readonly dim: number
   /** Largest squared distance of a vertex from the site. */
   reach = 0
@@ -112,12 +124,14 @@ class Cell {
   private planes: number[] = []
   /** Bounding box of the vertices. */
   private box = new Float64Array(6)
+  /** Whether the last cut removed a part of the cell. */
   private changed = false
   /** Relative positions of the sites that cut the cell and their squared distances. */
   private relative = new Float64Array(3)
   private distances = new Float64Array(1)
   private nearestFirst = new Uint32Array(1)
 
+  /** Create the buffers for cells in `dim` dimensions. Call `reset` before the first cut. */
   constructor(dim: number) {
     this.dim = dim
   }
@@ -415,25 +429,37 @@ function cells2d3d(coordinates: readonly ArrayLike<number>[]): Float32Array {
 }
 
 /**
- * Density compensation of a 1D trajectory.
+ * Calculate the sample density compensation function of a 1D trajectory.
  *
- * The weight of a sample is half the distance between its neighbours, and the distance to the neighbour at both
- * ends. Repeated positions share their weight. `traj` are the positions of the samples of one trajectory in any
- * shape. Returns weights with the shape of `traj`.
+ * The weight of a sample is the length of its Voronoi cell: half the distance between its two neighbours, and at
+ * both ends the distance to the only neighbour. Repeated positions share their weight, and a single position has a
+ * weight of one. The computation runs on the host, after reading the trajectory back.
+ *
+ * All values of `traj` are one trajectory; there are no batch dimensions. See `DcfData.fromTrajVoronoi` for whole
+ * trajectories.
+ *
+ * @param traj - K-space positions of the samples, in any shape.
+ * @returns Density compensation values with the shape of `traj`.
  */
 export async function dcf1d(traj: Tensor): Promise<Tensor> {
   return tensor(cells1d(await traj.cast('float32').data()), { shape: traj.shape })
 }
 
 /**
- * Density compensation of a 2D or 3D trajectory with the Voronoi method.
+ * Calculate the sample density compensation function using the Voronoi method.
  *
- * The weight of a sample is the area of its Voronoi cell in 2D or its volume in 3D. Large boundary cells are
- * detected as outliers and get the mean of the largest 1% of the other weights. Repeated positions, and nearly
- * coincident positions in 3D, share their weight.
+ * The Voronoi tessellation assigns each point in k-space the region that is closer to it than to any other point.
+ * The weight of a sample is the area of its region in 2D or its volume in 3D. Points at the edge of k-space have
+ * large or unbounded regions; they are detected as outliers and get the mean of the largest 1% of the other
+ * weights. Repeated positions, and nearly coincident positions in 3D, share their weight. The computation runs on
+ * the host, after reading the trajectory back.
  *
- * `traj` are the positions `(*batch, 2 or 3, k2, k1, k0)`; leading dimensions are independent trajectories.
- * Returns weights `(*batch, k2, k1, k0)`.
+ * Unlike in the Python package, leading dimensions are accepted and are independent trajectories. See also
+ * `DcfData.fromTrajVoronoi`.
+ *
+ * @param traj - K-space positions, shape `(*batch, 2 or 3, k2, k1, k0)`.
+ * @returns Density compensation values, shape `(*batch, k2, k1, k0)`.
+ * @throws If the trajectory has neither 2 nor 3 directions.
  */
 export async function dcf2d3dVoronoi(traj: Tensor): Promise<Tensor> {
   const dim = traj.shape.at(-4)

@@ -7,25 +7,44 @@ import type { Operand, Tensor } from '../../tensor/index.ts'
 import { dot } from '../../utils/dot.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
+/** Status that {@link cg} passes to its callback. */
 export interface CGStatus extends OptimizerStatus {
+  /** Residual `r_k = b - H x_k` of the current solution, one tensor per tensor of the right-hand side. */
   residual: Tensor[]
+  /** Preconditioned residual `M^{-1} r_k`; the residual itself if there is no preconditioner. */
   preconditionedResidual: Tensor[]
 }
 
+/**
+ * What the linear solvers accept as an operator or preconditioner: a linear operator, a matrix of linear
+ * operators, or a function that maps the unknown tensors to a tensor or a list of tensors.
+ */
 export type OperatorLike = LinearOperator | LinearOperatorMatrix | ((...x: Tensor[]) => Output)
 
+/** Options of {@link cg}. */
 export interface CGOptions {
-  /** Start of the iteration, by default zero. */
+  /** Initial guess `x_0`, with the shapes of the right-hand side. Default zero. */
   initialValue?: Output
-  /** Approximate inverse of the operator, applied to the residual. */
+  /** Preconditioner `M^{-1}`, an approximate inverse of the operator. By default no preconditioning is applied. */
   preconditionerInverse?: OperatorLike
+  /** Maximum number of iterations. Default 128. */
   maxIterations?: number
-  /** The iteration stops once the norm of the residual is below this value. */
+  /**
+   * Tolerance for the L2 norm of the residual `||r_k||_2`. Default 1e-4. With zero, `maxIterations` iterations are
+   * run and the residual is never read back from the device.
+   */
   tolerance?: number
+  /** Called after each iteration. If it returns `false`, the iteration stops. */
   callback?: OptimizerCallback<CGStatus>
 }
 
-/** The list of outputs of `operator` for the list of inputs `x`; without an operator `x` itself. */
+/**
+ * Apply an operator to a list of tensors.
+ *
+ * @param operator - Operator, operator matrix or function. If `undefined`, the identity.
+ * @param x - Inputs of the operator.
+ * @returns The outputs as a list; `x` itself if there is no operator.
+ */
 export function applyOperator(operator: OperatorLike | undefined, x: Tensor[]): Tensor[] {
   if (!operator) return x
   return outputs(typeof operator === 'function' ? operator(...x) : (operator as LinearOperatorMatrix).forward(...x))
@@ -81,12 +100,46 @@ function* iterate(
 }
 
 /**
- * (Preconditioned) conjugate gradient for the linear system `operator(x) = rightHandSide`.
+ * (Preconditioned) conjugate gradient for solving `H x = b`.
  *
- * The operator has to be self-adjoint and positive semidefinite. For an operator matrix, or a function of several
- * tensors, `rightHandSide` and the result are lists with one tensor per column; a tensor gives a tensor. With a
- * `tolerance` the iteration also stops once the residual consists of rounding errors only, which further iterations
- * would amplify.
+ * `H` is a self-adjoint positive semidefinite linear operator and `b` is the right-hand side. The method performs
+ * the following steps:
+ *
+ * 1. Initialize the residual `r_0 = b - H x_0` with the initial guess `x_0`.
+ * 2. Set the search direction `p_0 = r_0`.
+ * 3. For each iteration `k = 0, 1, 2, ...`:
+ *    - `alpha_k = (r_k^H r_k) / (p_k^H H p_k)`
+ *    - Update the solution: `x_{k+1} = x_k + alpha_k p_k`
+ *    - Compute the new residual: `r_{k+1} = r_k - alpha_k H p_k`
+ *    - `beta_k = (r_{k+1}^H r_{k+1}) / (r_k^H r_k)` and the search direction `p_{k+1} = r_{k+1} + beta_k p_k`
+ *
+ * With `preconditionerInverse`, which computes `M^{-1} r`, the system `M^{-1} H x = M^{-1} b` is solved implicitly:
+ * the inner products `r^H r` above become `r^H M^{-1} r` and `r` in the search direction becomes `M^{-1} r`.
+ *
+ * The operator can be a linear operator, a matrix of linear operators, or a function. It is not verified that it
+ * is self-adjoint and positive semidefinite; the result is silently wrong if it is not. A batch of `N` systems is
+ * solved jointly if the right-hand side has a batch dimension and the operator treats it as `H` being
+ * block-diagonal. The step is then shared by all systems.
+ *
+ * The iteration stops after `maxIterations` iterations, if the callback returns `false`, or, for a positive
+ * `tolerance`, once `||r_k||_2` is at most `tolerance`. In the last case it also stops once the residual consists
+ * of float32 rounding errors only, `||r_k||_2 <= 4.8e-7 max(||b||_2, ||r_0||_2)`, which further iterations would
+ * amplify.
+ *
+ * See [Hestenes1952], [Nocedal2006] and [WikipediaCG] for more information.
+ *
+ * References:
+ * - [Hestenes1952] Hestenes MR, Stiefel E (1952) Methods of conjugate gradients for solving linear systems.
+ *   Journal of Research of the National Bureau of Standards 49(6), 409-436.
+ * - [Nocedal2006] Nocedal J (2006) Numerical Optimization (2nd ed.). Springer.
+ * - [WikipediaCG] https://en.wikipedia.org/wiki/Conjugate_gradient
+ *
+ * @param operator - Self-adjoint operator `H`.
+ * @param rightHandSide - Right-hand side `b`: a tensor, or for an operator matrix or a function of several tensors
+ *   a list with one tensor per column.
+ * @param options - See {@link CGOptions}.
+ * @returns An approximate solution of `H x = b`: a tensor if `rightHandSide` is a tensor and a list if it is a list.
+ * @throws If `initialValue` does not match `rightHandSide` in length or shapes.
  */
 export async function cg<T extends Output>(operator: OperatorLike, rightHandSide: T, options: CGOptions = {}): Promise<T> {
   const { maxIterations = 128, tolerance = 1e-4, callback } = options
@@ -109,8 +162,21 @@ export async function cg<T extends Output>(operator: OperatorLike, rightHandSide
 }
 
 /**
- * `iterations` steps of `cg`. Nothing is read back, so it is synchronous and cannot stop early: once the norm of
- * the residual is at most `tolerance`, which may be a tensor, the remaining iterations leave the solution unchanged.
+ * Conjugate gradient with a fixed number of iterations.
+ *
+ * Solves the same problem as {@link cg} with the same iteration, but nothing is read back from the device. It is
+ * therefore synchronous, differentiable through the iterations, and cannot stop early: once the norm of the
+ * residual is at most `tolerance`, the remaining iterations leave solution and residual unchanged.
+ *
+ * @param operator - Self-adjoint positive semidefinite operator `H`.
+ * @param rightHandSide - Right-hand side `b`: a tensor or a list of tensors.
+ * @param iterations - Number of iterations that are performed.
+ * @param options.initialValue - Initial guess `x_0`. Default zero.
+ * @param options.preconditionerInverse - Preconditioner `M^{-1}`.
+ * @param options.tolerance - Norm of the residual `||r_k||_2` at or below which the solution is frozen. A number or
+ *   a scalar tensor. By default the solution is never frozen.
+ * @returns An approximate solution of `H x = b`: a tensor if `rightHandSide` is a tensor and a list if it is a list.
+ * @throws If `initialValue` does not match `rightHandSide` in length or shapes.
  */
 export function cgFixed<T extends Output>(
   operator: OperatorLike,

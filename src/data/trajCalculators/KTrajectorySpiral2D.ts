@@ -6,16 +6,21 @@ import type { SpatialDimension } from '../SpatialDimension.ts'
 import { KTrajectoryCalculator } from './KTrajectoryCalculator.ts'
 import type { TrajectoryArguments } from './KTrajectoryCalculator.ts'
 
+/** Options of the constructor of `KTrajectorySpiral2D`. */
 export interface KTrajectorySpiral2DOptions {
   /** Field of view [m], which has to be square. Default 0.5. */
   fov?: SpatialDimension<number> | number
-  /** Angle in radians between interleaves. Default is the golden angle 2.39996. */
+  /** Angle in radians between interleaves, usually `2 pi / nInterleaves` or the golden angle 2.39996 (default). */
   angle?: number
-  /** Acceleration of a single interleave: an acceleration of 4 needs 4 interleaves to sample k-space fully. Default 20. */
+  /**
+   * Acceleration of a single interleave: an acceleration of 4 needs 4 interleaves to sample k-space fully. The
+   * overall acceleration is `accelerationPerInterleave / nInterleaves`, where the number of interleaves is given
+   * by the k1 indices. Default 20.
+   */
   accelerationPerInterleave?: number
   /** Density factor alpha: 1 is a uniform density, larger values sample the center more densely. Default 1. */
   densityFactor?: number
-  /** Gyromagnetic ratio [Hz/T]. */
+  /** Gyromagnetic ratio [Hz/T]. Default: that of the proton. */
   gamma?: number
   /** Maximum gradient amplitude [T/m]. Default 0.1. */
   maxGradient?: number
@@ -23,15 +28,35 @@ export interface KTrajectorySpiral2DOptions {
   maxSlewrate?: number
 }
 
-/** Variable density spiral trajectory (Kim et al., MRM 50, 2003) with slew rate and gradient amplitude limits. */
+/**
+ * A spiral variable density trajectory.
+ *
+ * Implements the analytic spiral design of [1]: the spiral is limited by the slew rate at the beginning and by
+ * the gradient amplitude after that. The samples of a readout are equidistant in time over the duration of the
+ * spiral.
+ *
+ * References:
+ * - [1] Kim D-h, Adalsteinsson E, Spielman DM (2003) Simple analytic variable density spiral design. Magn. Reson.
+ *   Med. 50: 214-219. https://doi.org/10.1002/mrm.10493
+ */
 export class KTrajectorySpiral2D extends KTrajectoryCalculator {
+  /** Density factor alpha. */
   densityFactor: number
+  /** Maximum gradient amplitude times the gyromagnetic ratio [Hz/m]. */
   maxGradientGamma: number
+  /** Maximum slew rate times the gyromagnetic ratio [Hz/m/s]. */
   maxSlewrateGamma: number
+  /** Acceleration of a single interleave. */
   accelerationPerInterleave: number
+  /** Angle between interleaves [rad]. */
   angle: number
+  /** Field of view [m]. */
   fov: number
 
+  /**
+   * @param options - See {@link KTrajectorySpiral2DOptions}.
+   * @throws If the field of view is not square, or a parameter is not positive.
+   */
   constructor(options: KTrajectorySpiral2DOptions = {}) {
     super()
     const { fov = 0.5, gamma = GYROMAGNETIC_RATIO_PROTON } = options
@@ -49,6 +74,13 @@ export class KTrajectorySpiral2D extends KTrajectoryCalculator {
     if (this.densityFactor <= 0) throw new Error('Density factor alpha must be positive.')
   }
 
+  /**
+   * Calculate the spiral trajectory.
+   *
+   * @param args - Number of samples, the indices `k1Idx` of the interleaves and the encoding matrix.
+   * @returns Spiral trajectory with `kz` zero. Interleave `k1` is rotated by `k1 * angle`.
+   * @throws If the encoding matrix is not square or not 2D.
+   */
   calculate(args: Pick<TrajectoryArguments, 'nK0' | 'k1Idx' | 'encodingMatrix'>): Promise<KTrajectory> {
     const { nK0, k1Idx, encodingMatrix } = args
     if (encodingMatrix.x !== encodingMatrix.y) throw new Error('Only square encoding matrices are supported.')

@@ -7,18 +7,23 @@ import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { Tensor, broadcastShapes, isComplex, isFloating, promote, tensor, tidy } from '../../tensor/index.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 
+/** Options of {@link analysisDenoising}. */
 export interface AnalysisDenoisingOptions {
-  /** Initial image of the shape of the input, by default the noisy image. */
+  /** Initial image of exactly the shape of the input. Default: the noisy image. */
   initialImage?: Tensor
-  /** Maximum number of PDHG iterations. */
+  /** Maximum number of PDHG iterations, at least 1. Default 100. */
   maxIterations?: number
-  /** Tolerance of the relative change of the image. Zero disables early stopping. */
+  /** Nonnegative tolerance of the relative change of the image. Default 0, which disables early stopping. */
   tolerance?: number
 }
 
 /**
- * The regularization weight as a real tensor. Throws unless it is finite, nonnegative and broadcasts to `shape`
- * without expanding it.
+ * Validate a regularization weight for coefficients of a given shape. Reads the weight back.
+ *
+ * @param regularizationWeight - Scalar or map of weights.
+ * @param shape - Shape of the coefficients.
+ * @returns The weight as a float32 tensor.
+ * @throws If the weight is complex, not finite, negative, or does not broadcast to `shape` without expanding it.
  */
 export async function coefficientWeight(regularizationWeight: number | Tensor, shape: readonly number[]): Promise<Tensor> {
   if (regularizationWeight instanceof Tensor && isComplex(regularizationWeight.dtype)) throw new Error('regularizationWeight must be real')
@@ -31,11 +36,24 @@ export async function coefficientWeight(regularizationWeight: number | Tensor, s
 }
 
 /**
- * Denoise by minimising the analysis sparsity objective `1/2 ||x - y||^2 + sum_i w_i |(A x)_i|` with PDHG.
+ * Denoise by minimizing an analysis sparsity objective with PDHG.
  *
- * `analysisOperator` maps images to coefficients. Complex coefficients are penalised by their magnitude.
- * `regularizationWeight` is a nonnegative scalar or a map that broadcasts to the shape of the coefficients.
- * The result has the type and shape of `idata`, a tensor or an `IData`, whose header is kept.
+ * Solves `min_x 1/2 ||x - y||_2^2 + sum_i w_i |(A x)_i|` for the noisy image `y` with {@link pdhg}. Complex
+ * coefficients are penalized by their magnitude, which preserves their phase under shrinkage.
+ *
+ * For convolutional denoising, compose a `ConvolutionOp` with a `RearrangeOp('... -> 1 ...')` that adds a singleton
+ * input channel; the padding mode of the convolution determines the behavior at the boundary. This analysis model
+ * is in general different from synthesis sparse coding, see {@link synthesisDenoising}.
+ *
+ * The initial image is cast to the promoted dtype of image and coefficients.
+ *
+ * @param idata - Noisy image, as a tensor or an `IData`.
+ * @param analysisOperator - Linear map from images to coefficients, with a true adjoint.
+ * @param regularizationWeight - Nonnegative finite scalar, or a map that broadcasts to the shape of the coefficients
+ *   without expanding it.
+ * @param options - See {@link AnalysisDenoisingOptions}.
+ * @returns Denoised image of the type and shape of `idata`. For an `IData` the header is kept.
+ * @throws If an option, the image, the weight or the initial image is invalid.
  */
 export async function analysisDenoising<Image extends Tensor | IData>(
   idata: Image,

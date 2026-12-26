@@ -8,9 +8,12 @@ import type { IsmrmrdSource } from './ismrmrd/readIsmrmrd.ts'
 
 /** MR raw data / k-space data of noise measurements. */
 export class KNoise extends Dataclass {
-  /** K-space data of noise measurements with shape `(*other, coils, k2, k1, k0)`. */
+  /** Complex k-space data of the noise measurements with shape `(*other, coils, k2, k1, k0)`. */
   data: Tensor
 
+  /**
+   * @param data - K-space data of noise measurements, shape `(*other, coils, k2, k1, k0)`.
+   */
   constructor(data: Tensor) {
     super()
     this.data = data
@@ -19,10 +22,13 @@ export class KNoise extends Dataclass {
   /**
    * Load noise measurements from an MR2 or ISMRMRD HDF5 file.
    *
-   * `source` is the content of the file, a browser `File` or `Blob`, or under Node the path of the file.
-   * `datasetIdx` selects the dataset group among the sorted names, by default the last one. Only acquisitions
-   * accepted by `acquisitionFilterCriterion` are used, by default the noise measurements; they need the same
-   * number of coils and samples. Returns data of shape `(acquisitions, coils, 1, 1, k0)`.
+   * @param source - Content of the file, a browser `File` or `Blob`, or under Node the path of the file.
+   * @param options.datasetIdx - Index of the dataset group among the sorted names (a converter creates `dataset`,
+   *   `dataset_1`, ...). Default -1, the last one. Only used for ISMRMRD files.
+   * @param options.acquisitionFilterCriterion - Function that returns `true` if an acquisition is to be included.
+   *   Default: the noise measurements.
+   * @returns The noise measurements. From an ISMRMRD file the data have the shape `(acquisitions, coils, 1, 1, k0)`.
+   * @throws If no acquisition is selected or the selected acquisitions differ in the number of coils or samples.
    */
   static override async fromFile<T extends Dataclass>(
     this: abstract new (...args: never[]) => T,

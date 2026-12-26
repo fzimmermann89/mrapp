@@ -5,6 +5,7 @@ import { bytesOf, copy, tensor, tidy } from '../tensor/index.ts'
 import type { DType } from '../tensor/index.ts'
 import { Storage, Tensor } from '../tensor/tensor.ts'
 
+/** The onnxruntime module. */
 type Runtime = typeof Ort
 
 /** Element types of onnxruntime that tensors have. */
@@ -37,7 +38,10 @@ async function onDevice(): Promise<Runtime> {
   return ort
 }
 
-/** onnxruntime on the CPU with the threads of the CPU backend: the native library under Node if it is installed, else WebAssembly. */
+/**
+ * onnxruntime on the CPU with the threads of the CPU backend: the native library under Node if it is installed,
+ * else WebAssembly.
+ */
 async function onHost(): Promise<Runtime> {
   let ort: Runtime | undefined
   if (isNode) ort = (await import('onnxruntime-node').catch(() => undefined)) as Runtime | undefined
@@ -46,11 +50,15 @@ async function onHost(): Promise<Runtime> {
   return ort
 }
 
+/** The loaded onnxruntime modules by backend. */
 const runtimes: { gpu?: Promise<Runtime>; cpu?: Promise<Runtime> } = {}
 
 /**
  * The onnxruntime module that runs the networks of the active backend, loaded on first use. Its `env` takes
  * settings before the first model is loaded, as the location of its WebAssembly files, `env.wasm.wasmPaths`.
+ *
+ * @returns The module: with the WebGPU provider on the GPU backend, on the CPU backend the native library under
+ *   Node if `onnxruntime-node` is installed and otherwise WebAssembly.
  */
 export function onnxruntime(): Promise<Runtime> {
   const key = backend()
@@ -61,8 +69,10 @@ export function onnxruntime(): Promise<Runtime> {
   }))
 }
 
+/** An ONNX file: a URL, under Node a file path, or the content of the file. */
 export type OnnxSource = string | URL | ArrayBuffer | Uint8Array | Blob
 
+/** The bytes of an ONNX file. */
 async function read(source: OnnxSource): Promise<Uint8Array> {
   if (source instanceof Uint8Array) return source
   if (source instanceof ArrayBuffer) return new Uint8Array(source)
@@ -90,11 +100,14 @@ export class OnnxModel {
   readonly inputs: readonly string[]
   /** Names of the outputs of the graph. */
   readonly outputs: readonly string[]
+  /** The onnxruntime module that runs the model. */
   private readonly ort: Runtime
+  /** The inference session of the model. */
   private readonly session: Ort.InferenceSession
   /** The results that tensors use in place. */
   private readonly results = new Set<Ort.Tensor>()
 
+  /** Use `OnnxModel.load`. */
   private constructor(ort: Runtime, session: Ort.InferenceSession) {
     this.ort = ort
     this.session = session
@@ -102,7 +115,13 @@ export class OnnxModel {
     this.outputs = session.outputNames
   }
 
-  /** Read a model from a URL, a file path under Node, or the bytes of the file. */
+  /**
+   * Read a model from a URL, a file path under Node, or the bytes of the file.
+   *
+   * @param source - The ONNX file.
+   * @returns The model, which runs on the backend that is active during the call.
+   * @throws On the GPU backend, if onnxruntime already runs on another WebGPU device than the tensors.
+   */
   static async load(source: OnnxSource): Promise<OnnxModel> {
     const [ort, bytes] = await Promise.all([onnxruntime(), read(source)])
     if (backend() === 'cpu') return new OnnxModel(ort, await ort.InferenceSession.create(bytes, { intraOpNumThreads: Math.max(1, threads()) }))
@@ -111,7 +130,11 @@ export class OnnxModel {
     return new OnnxModel(ort, session)
   }
 
-  /** Free the model, and with it those of its results on the GPU that are still in use. */
+  /**
+   * Free the model, and with it those of its results on the GPU that are still in use.
+   *
+   * @returns A promise that resolves when the session is released.
+   */
   dispose(): Promise<void> {
     for (const y of this.results) {
       handBack(y.gpuBuffer)
@@ -121,7 +144,14 @@ export class OnnxModel {
     return this.session.release()
   }
 
-  /** Apply the network to the inputs of the graph and return its outputs. */
+  /**
+   * Apply the network to the inputs of the graph and return its outputs.
+   *
+   * @param inputs - One float32 or int32 tensor for each input of the graph, in the order of `inputs`.
+   * @returns The outputs of the graph in the order of `outputs`, without gradient.
+   * @throws If the number of inputs differs from that of the graph, or an input or output has another element
+   *   type than float32 or int32.
+   */
   async forward(...inputs: Tensor[]): Promise<Tensor[]> {
     const { ort, session } = this
     if (inputs.length !== this.inputs.length) throw new Error(`The model has ${this.inputs.length} inputs (${this.inputs}), got ${inputs.length}`)

@@ -7,17 +7,27 @@ import type { Tensor } from '../../tensor/index.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import { NetworkReconstruction } from './PlugAndPlayReconstruction.ts'
 
-/** A network that maps an image `(*other, coils, z, y, x)` to an image of the same shape and dtype, at once or as a promise. */
+/**
+ * A network that maps an image `(*other, coils, z, y, x)` to an image of the same shape and dtype, at once or as
+ * a promise, e.g. the `forward` of an `nn.OnnxModel`.
+ */
 export type ImageNetwork = (image: Tensor) => Tensor | Promise<Tensor>
 
+/** Options of `ModlReconstruction.create`. */
 export interface ModlReconstructionOptions extends DirectReconstructionOptions {
-  /** The network of all iterations, or one network per iteration. */
+  /** The network of all iterations, or one network per iteration. A shorter list is repeated cyclically. */
   network: ImageNetwork | ImageNetwork[]
-  /** Positive regularization weight of the data consistency of all iterations, or one per iteration. */
+  /**
+   * Positive regularization weight `w` of the data consistency of all iterations, or one per iteration. A shorter
+   * list is repeated cyclically.
+   */
   regularizationWeight: number | number[]
-  /** Number of iterations. By default the number of networks or weights if one per iteration is given, else 1. */
+  /** Number of iterations. By default the larger of the numbers of networks and weights, i.e. 1 for single ones. */
   nIterations?: number
-  /** Number of CG iterations on the normal equations without regularization that give the starting image. Default 0, the adjoint reconstruction. */
+  /**
+   * Number of CG iterations on the normal equations without regularization that give the starting image. Default
+   * 0, which starts from the adjoint reconstruction.
+   */
   initialIterations?: number
   /** Maximum number of CG iterations of a data consistency step. Default 100. */
   cgMaxIterations?: number
@@ -35,13 +45,20 @@ export interface ModlReconstructionOptions extends DirectReconstructionOptions {
  * the acquisition model (coil sensitivities and Fourier operator) and `y` the data. Networks and weights come
  * from training with the Python package. Explicit sensitivity maps are given in the original coil basis and are
  * prewhitened with `noise`.
+ *
+ * Instances are made with `await ModlReconstruction.create(options)`.
  */
 export class ModlReconstruction extends NetworkReconstruction<ModlReconstructionOptions> {
+  /** The networks; iteration `k` uses the network `k` modulo their number. */
   network: ImageNetwork[]
+  /** The data consistency steps; iteration `k` uses the step `k` modulo their number. */
   dataConsistency: ConjugateGradientDC[]
+  /** Number of iterations. */
   nIterations: number
+  /** Number of CG iterations that give the starting image. */
   initialIterations: number
 
+  /** Use `create`, which also sets up the operators. */
   protected constructor(options: ModlReconstructionOptions) {
     super(options)
     const { network, regularizationWeight, cgMaxIterations, cgTolerance } = options
@@ -51,7 +68,12 @@ export class ModlReconstruction extends NetworkReconstruction<ModlReconstruction
     this.initialIterations = options.initialIterations ?? 0
   }
 
-  /** Reconstruct `kdata`. */
+  /**
+   * Apply the reconstruction.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The reconstructed image.
+   */
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       // without a density compensation the adjoint reconstruction is also the right hand side

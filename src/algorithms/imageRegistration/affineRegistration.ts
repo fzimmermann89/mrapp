@@ -9,23 +9,37 @@ import type { Tensor } from '../../tensor/index.ts'
 import { interpolate } from '../../utils/interpolate.ts'
 import { lbfgs } from '../optimizers/lbfgs.ts'
 
+/** Options of {@link affineRegistration}. */
 export interface AffineRegistrationOptions {
-  /** Weight or mask. Without it no weighting is applied. */
+  /** Weight or mask of the similarity measure, downsampled like the images. Without it no weighting is applied. */
   weight?: Tensor
+  /**
+   * Positive factor by which the images are downsampled along z, y and x before the registration. Axes keep at
+   * least 3 samples, or their size if that is smaller. Default 1.
+   */
   downsamplingFactor?: number
-  /** Window size of the NCC similarity measure. */
+  /** Window size in voxels of the NCC similarity measure, clipped to the downsampled image size. Default 9. */
   windowSize?: number
-  /** Maximum number of iterations of the LBFGS optimizer. */
+  /** Maximum number of iterations of the LBFGS optimizer. Default 50. */
   maxIterations?: number
-  /** Weight of the L2 regularization of the affine matrix. */
+  /** Weight of the L2 regularization of the deviation of the affine matrix from its initial value. Default 1e-4. */
   regularizationWeight?: number
-  /** Initial affine matrix of shape `(*batch, 2, 3)` or `(*batch, 3, 4)`. The identity by default. */
+  /** Initial affine matrix of shape `(*batch, 2, 3)` in 2D or `(*batch, 3, 4)` in 3D. Default: the identity. */
   initialAffine?: Tensor
 }
 
+/** Sampling used by the registrations: linear interpolation, values of the border outside, aligned corners. */
 export const SAMPLING: GridSampleOptions = { interpolationMode: 'bilinear', paddingMode: 'border', alignCorners: true }
 
-/** Throw unless `fixed` and `moving` are images of the same shape `(*batch, channels, z, y, x)`. */
+/**
+ * Validate the inputs of a registration.
+ *
+ * @param fixed - Fixed image.
+ * @param moving - Moving image.
+ * @param downsamplingFactor - Downsampling factor of the level.
+ * @throws Unless `fixed` and `moving` have the same shape `(*batch, channels, z, y, x)` with at least 5 dimensions
+ *   and the downsampling factor is positive.
+ */
 export function checkImages(fixed: Tensor, moving: Tensor, downsamplingFactor: number): void {
   if (fixed.shape.join() !== moving.shape.join()) {
     throw new Error(`fixed and moving must have same shape, got [${fixed.shape}] and [${moving.shape}].`)
@@ -35,8 +49,11 @@ export function checkImages(fixed: Tensor, moving: Tensor, downsamplingFactor: n
 }
 
 /**
- * `image` of shape `(batch, channels, z, y, x)` sampled at `grid` of shape `(batch, y, x, 2)` or
- * `(batch, z, y, x, 3)`. Differentiable with respect to the grid.
+ * Sample a volume at the positions of a grid, in 2D or 3D. Differentiable with respect to the grid.
+ *
+ * @param image - Image of shape `(batch, channels, z, y, x)`; `z` has to be 1 for a 2D grid.
+ * @param grid - Sampling positions in normalized coordinates, shape `(batch, y, x, 2)` or `(batch, z, y, x, 3)`.
+ * @returns Sampled image of shape `(batch, channels, z, y, x)` with the spatial shape of the grid.
  */
 export function sampleVolume(image: Tensor, grid: Tensor): Tensor {
   if (grid.shape.at(-1) === 3) return gridSample(image, grid, SAMPLING)
@@ -46,8 +63,16 @@ export function sampleVolume(image: Tensor, grid: Tensor): Tensor {
 /**
  * Run one affine registration level.
  *
- * `fixed` and `moving` have the shape `(*batch, channels, z, y, x)`; images with `z = 1` are registered in 2D.
- * Returns the operator that moves `moving` onto `fixed`.
+ * Both images are downsampled by area averaging. LBFGS with a strong Wolfe line search then finds the affine
+ * matrix that maximizes the local normalized cross-correlation (NCC) between the fixed image and the resampled
+ * moving image, minus the mean squared deviation of the matrix from its initial value times
+ * `regularizationWeight`. Images with `z = 1` are registered in 2D. Each batch element gets its own matrix.
+ *
+ * @param fixed - Fixed image, shape `(*batch, channels, z, y, x)`.
+ * @param moving - Moving image of the same shape.
+ * @param options - See {@link AffineRegistrationOptions}.
+ * @returns The operator that resamples `moving` at full resolution to align it to `fixed`.
+ * @throws If the images differ in shape, have less than 5 dimensions, or the downsampling factor is not positive.
  */
 export async function affineRegistration(fixed: Tensor, moving: Tensor, options: AffineRegistrationOptions = {}): Promise<GridSamplingOp> {
   const { weight, downsamplingFactor = 1, windowSize = 9, maxIterations = 50, regularizationWeight = 1e-4, initialAffine } = options

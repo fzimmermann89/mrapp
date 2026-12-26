@@ -77,14 +77,27 @@ function binPoints(coords: Float32Array, window: Size3, nBatches: number): [coun
 }
 
 /**
- * Centered Cartesian calibration k-space `(..., coils, kz, ky, kx)` of k-space data.
+ * Prepare centered Cartesian calibration k-space.
  *
- * `size` are the calibration widths in z, y, x; a number requests a square or cube on the active encoding axes.
- * Without `size` the largest centered square or cube supported in every batch is used. Cartesian samples are
- * extracted exactly and have to cover the region exactly once. Non-Cartesian samples are gridded approximately
- * with a density compensated adjoint on the encoding grid followed by an FFT; the automatic size is then the
- * largest centered region in which every bin of the encoding grid holds at least one sample, and an explicit
- * size is only checked against the encoding matrix. The frequency spacing corresponds to the encoding FOV.
+ * Cartesian samples are extracted exactly and have to cover the region exactly once. Non-Cartesian samples are
+ * gridded approximately with a density compensated adjoint on the encoding grid followed by an FFT. A single
+ * Voronoi density calculation supplies the weights of the adjoint of the full trajectory.
+ *
+ * The automatic size for non-Cartesian data rounds the samples to the nearest bin of the encoding grid and
+ * chooses the largest centered square or cube without empty bins in any batch of the trajectory. Repeated samples
+ * do not improve the occupancy. This heuristic is sensitive to the alignment of the samples and can underestimate
+ * the useful calibration size; it does not guarantee the quality of the calibration. An explicit size for
+ * non-Cartesian data skips this estimate and is only checked against the encoding matrix.
+ *
+ * @param kdata - Acquired data and trajectory, in units of the encoding grid. The samples have to be in the coil
+ *   basis intended for the reconstruction, including any prewhitening. Batches are processed separately and are
+ *   never averaged.
+ * @param size - Calibration widths in z, y, x. A number requests a square or cube on the active encoding axes, with
+ *   singleton axes unchanged. If omitted, the largest centered square or cube supported in every batch is used.
+ * @returns Centered Cartesian calibration data, shape `(..., coils, kz, ky, kx)`. The frequency spacing corresponds
+ *   to the encoding FOV, not to the reconstruction matrix.
+ * @throws If the size or the trajectory is invalid, the automatic sizing finds no covered centre, or an explicit
+ *   Cartesian block has missing or repeated samples.
  */
 export async function prepareAcs(kdata: KData, size?: number | SpatialDimension<number>): Promise<Tensor> {
   const encoded = kdata.header.encodingMatrix.zyx

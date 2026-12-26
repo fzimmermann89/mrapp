@@ -26,9 +26,19 @@ function gaussianVariableDensitySamples(rng: Generator, nSamples: number, low: n
   return samples.sort((a, b) => a - b)
 }
 
-/** Cartesian trajectory. */
+/**
+ * Cartesian trajectory.
+ *
+ * Besides calculating the trajectory of acquired data, the static methods create fully sampled and undersampled
+ * trajectories.
+ */
 export class KTrajectoryCartesian extends KTrajectoryCalculator {
-  /** Trajectory with kx along the readout, ky from the k1 indices and kz from the k2 indices. */
+  /**
+   * Trajectory with kx along the readout, ky from the k1 indices and kz from the k2 indices.
+   *
+   * @param args - Number of samples, indices and centers of the readouts, see {@link TrajectoryArguments}.
+   * @returns Cartesian trajectory with `kx = k0 - k0Center`, `ky = k1Idx - k1Center`, `kz = k2Idx - k2Center`.
+   */
   calculate(args: Omit<TrajectoryArguments, 'encodingMatrix'>): Promise<KTrajectory> {
     const kx = this.readout(args.nK0, args.k0Center, args.reversedReadoutMask)
     const ky = args.k1Idx.sub(args.k1Center).cast('float32')
@@ -37,7 +47,12 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
     return KTrajectory.create(z, y, x)
   }
 
-  /** Fully sampled Cartesian trajectory for the given encoding matrix. */
+  /**
+   * Generate a fully sampled Cartesian trajectory.
+   *
+   * @param encodingMatrix - Encoded k-space size.
+   * @returns Cartesian trajectory with the positions `-floor(n / 2)` to `n - floor(n / 2) - 1` in each direction.
+   */
   static fullysampled(encodingMatrix: SpatialDimension<number>): Promise<KTrajectory> {
     return new KTrajectoryCartesian().calculate({
       nK0: encodingMatrix.x,
@@ -55,6 +70,16 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
    * `nCenter` lines in the center are always sampled. `fwhmRatio` is the full width at half maximum of the
    * Gaussian relative to the matrix size. `nOther` is the shape of the other dimensions, each with its own
    * random pattern.
+   *
+   * @param encodingMatrix - Encoded k-space size, with `z` of 1. A number gives a square k-space.
+   * @param options.acceleration - Acceleration factor (undersampling rate). Default 2.
+   * @param options.nCenter - Number of fully sampled center lines that are always included. Default 10.
+   * @param options.fwhmRatio - Full width at half maximum of the Gaussian relative to `encodingMatrix.y`. Larger
+   *   values approach uniform sampling; `Infinity` gives uniform random sampling. Default 1.
+   * @param options.nOther - Batch size(s). The trajectory is different for each batch sample. Default `[1]`.
+   * @param options.seed - Random seed for reproducibility. Default: a random seed.
+   * @returns Cartesian trajectory with `floor(n / acceleration)` lines along k1.
+   * @throws If `nCenter` exceeds the number of lines to keep, or the encoding matrix is 3D.
    */
   static gaussianVariableDensity(
     encodingMatrix: SpatialDimension<number> | number,
@@ -72,7 +97,26 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
     })
   }
 
-  /** Cartesian trajectory with Gaussian weighted variable density undersampling along each direction with acceleration above one. */
+  /**
+   * Generate Gaussian weighted variable density Cartesian undersampling.
+   *
+   * Undersampling is applied independently in each direction with an acceleration above one. Along such a
+   * direction `floor(n / acceleration)` positions are drawn without replacement, the same for all other
+   * directions.
+   *
+   * @param encodingMatrix - Encoded k-space size.
+   * @param acceleration - Acceleration factor of each direction. Directions with an acceleration of at most one
+   *   are fully sampled.
+   * @param options.nCenter - Number of fully sampled center lines to always include in each direction; a number
+   *   is used for all directions. Default 10.
+   * @param options.fwhmRatio - Full width at half maximum of the Gaussian relative to the encoded matrix size,
+   *   for each direction or as one number for all. Larger values approach uniform sampling. Default 1.
+   * @param options.nOther - Batch size(s). The trajectory is different for each batch sample. Default `[1]`.
+   * @param options.seed - Random seed for reproducibility. Default: a random seed.
+   * @returns Cartesian trajectory.
+   * @throws If an acceleration is not positive, an `nCenter` is outside of the encoding range, or a center
+   *   region exceeds the number of retained samples along an undersampled direction.
+   */
   static gaussianVariableDensityNd(
     encodingMatrix: SpatialDimension<number>,
     acceleration: SpatialDimension<number>,
@@ -113,6 +157,15 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
   /**
    * 2D Cartesian trajectory where every `acceleration`-th line along k1 is sampled, and `nCenter` lines in the
    * center in addition.
+   *
+   * With `nCenter > 0` the effective acceleration is lower than `acceleration`, because the center lines are
+   * added on top of the regular samples.
+   *
+   * @param encodingMatrix - Encoded k-space size, with `z` of 1. A number gives a square k-space.
+   * @param options.acceleration - Uniform undersampling factor, an integer of at least 1. Default 2.
+   * @param options.nCenter - Number of fully sampled center lines that are always included. Default 10.
+   * @returns Cartesian trajectory.
+   * @throws If the acceleration is invalid, `nCenter` is outside of `[0, nK1]`, or the encoding matrix is 3D.
    */
   static uniformUndersampling(encodingMatrix: SpatialDimension<number> | number, options: { acceleration?: number; nCenter?: number } = {}): Promise<KTrajectory> {
     const { acceleration = 2, nCenter = 10 } = options

@@ -5,17 +5,22 @@ import { normalizeIndex, normalizeIndices } from '../../utils/reshape.ts'
 import { partialFourierCenter } from './homodyne.ts'
 
 /**
- * Complete Cartesian k-space using projection onto convex sets.
+ * Complete Cartesian k-space using projection onto convex sets (POCS).
  *
- * The phase `p` is estimated from a tapered symmetric centre. Then `x -> p Re(conj(p) x)` in image space
- * alternates with the replacement of the acquired data.
+ * The phase `p` is estimated from a tapered symmetric centre. Then the projection `x -> p Re(conj(p) x)` in image
+ * space alternates with the replacement of the acquired data in k-space.
  *
- * `kspace` are complex data on the full centred Cartesian grid. `acquiredMask` is a boolean mask broadcastable
- * to `kspace`: the acquired interval has to touch an edge along `partialFourierDim`, include DC and a conjugate
- * pair, and be the same for all batches and coils; the other axes are fully sampled. `dims` are the axes of the
- * centred orthonormal FFT, including `partialFourierDim`. Without iterations the zero-filled acquired data are
- * returned. The result has the shape of `kspace` and keeps the acquired values; fully sampled data are returned
- * unchanged.
+ * @param kspace - Complex data on the full centred Cartesian grid.
+ * @param acquiredMask - Boolean mask broadcastable to `kspace`. The acquired interval has to touch an edge along
+ *   `partialFourierDim`, include DC and a conjugate pair, and be the same for all batches and coils. The other axes
+ *   have to be fully sampled.
+ * @param dims - Axes of the centred orthonormal FFT, including `partialFourierDim`.
+ * @param partialFourierDim - Partial Fourier axis. Negative values count from the end.
+ * @param options.nIterations - Number of projections. Zero returns the zero-filled acquired data. Default 10.
+ * @returns Completed k-space with the shape of `kspace`. Acquired values are preserved exactly; fully sampled data
+ *   are returned unchanged.
+ * @throws If `nIterations` is negative, the mask is not boolean or not a valid partial Fourier mask, or if `dims`
+ *   does not include `partialFourierDim`.
  */
 export async function pocs(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number, options: { nIterations?: number } = {}): Promise<Tensor> {
   const { nIterations = 10 } = options

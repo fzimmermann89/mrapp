@@ -3,32 +3,57 @@ import { Dataclass, registerMr2 } from './Dataclass.ts'
 import type { SpatialDimension } from './SpatialDimension.ts'
 import { TrajType } from './enums.ts'
 
+/** Options of the constructor of `KTrajectory`. */
 export interface KTrajectoryOptions {
   /** Tolerance of how close trajectory positions have to be to integer grid points. Default 1e-3. */
   gridDetectionTolerance?: number
-  /** Tolerance for repeat detection by `KTrajectory.create`; with `null` the tolerance of all containers is used. Default 1e-3. */
+  /**
+   * Tolerance for repeat detection by `KTrajectory.create`: positions that differ by less count as identical.
+   * With `null` the tolerance of all containers, 1e-6, is used. Default 1e-3.
+   */
   repeatDetectionTolerance?: number | null
 }
 
+/** Order of the three coordinates in a stacked tensor; the convention of the library is `'zyx'`. */
 export type AxesOrder = 'zxy' | 'zyx' | 'yxz' | 'yzx' | 'xyz' | 'xzy'
 
 /**
  * K-space trajectory.
  *
- * The three tensors have shape `(*other, coils=1, k2, k1, k0)` or broadcast to it; dimensions along which a
- * coordinate does not change are singletons. The constructor takes the tensors as they are. Use
- * `KTrajectory.create` to reduce repeated dimensions to singletons.
+ * Contains the trajectory in k-space along the three directions `kz`, `ky`, `kx`, i.e. describes where in k-space
+ * each data point was acquired. The positions are in units of the encoded grid: a fully sampled direction with `n`
+ * points covers `-n / 2` to `n / 2 - 1`.
+ *
+ * The three tensors have shape `(*other, coils=1, k2, k1, k0)` or broadcast to it, where `other` can span
+ * several dimensions; dimensions along which a coordinate does not change are singletons. For a 2D Cartesian
+ * trajectory, for example:
+ * - `kx` changes along `k0` and is the frequency encoding,
+ * - `ky` changes along `k1` and is the phase encoding,
+ * - `kz` is zero with shape `(1, 1, 1, 1, 1)`.
+ *
+ * The constructor takes the tensors as they are. Use `await KTrajectory.create(kz, ky, kx)` to reduce repeated
+ * dimensions to singletons. Trajectories are loaded from MR2 files with `fromFile`; from ISMRMRD files they are
+ * read as part of `KData`.
  */
 export class KTrajectory extends Dataclass {
-  /** Trajectory in z direction / phase encoding direction k2 if Cartesian. */
+  /** Trajectory in z direction / phase encoding direction k2 if Cartesian. Shape `(*other, coils=1, k2, k1, k0)`. */
   kz: Tensor
-  /** Trajectory in y direction / phase encoding direction k1 if Cartesian. */
+  /** Trajectory in y direction / phase encoding direction k1 if Cartesian. Shape `(*other, coils=1, k2, k1, k0)`. */
   ky: Tensor
-  /** Trajectory in x direction / readout direction k0 if Cartesian. */
+  /** Trajectory in x direction / readout direction k0 if Cartesian. Shape `(*other, coils=1, k2, k1, k0)`. */
   kx: Tensor
+  /** Tolerance of how close trajectory positions have to be to integer grid points. */
   gridDetectionTolerance: number
+  /** Tolerance for repeat detection; `null` uses the tolerance of all containers. */
   repeatDetectionTolerance: number | null
 
+  /**
+   * @param kz - Trajectory in z direction, broadcastable to `(*other, coils=1, k2, k1, k0)`.
+   * @param ky - Trajectory in y direction, broadcastable to the same shape.
+   * @param kx - Trajectory in x direction, broadcastable to the same shape.
+   * @param options - See {@link KTrajectoryOptions}.
+   * @throws If the tensors are not broadcastable or their broadcasted shape has less than 5 dimensions.
+   */
   constructor(kz: Tensor, ky: Tensor, kx: Tensor, options: KTrajectoryOptions = {}) {
     super()
     const asFloat = (k: Tensor): Tensor => (isFloating(k.dtype) ? k : k.cast('float32'))
@@ -46,15 +71,35 @@ export class KTrajectory extends Dataclass {
     if (shape.length < 5) throw new Error('The k-space trajectory tensors should each have at least 5 dimensions.')
   }
 
-  /** Reduce dimensions along which the values repeat to singletons, by default with `repeatDetectionTolerance`. */
+  /**
+   * Reduce dimensions along which the positions repeat to singletons. Reads values back.
+   *
+   * @param tol - Positions that differ by at most this count as equal. Default: `repeatDetectionTolerance`.
+   * @param dims - Dimensions that are considered, by default all.
+   * @param recurse - Not used, as a trajectory has no nested containers.
+   * @returns A new trajectory.
+   */
   override reduceRepeats(tol = this.repeatDetectionTolerance ?? 1e-6, dims?: readonly number[], recurse = true): Promise<this> {
     return super.reduceRepeats(tol, dims, recurse)
   }
 
   /**
-   * Create from a tensor with the three coordinates stacked along `stackDim`, in the order `axesOrder`.
+   * Create a trajectory from a tensor representation of the trajectory. Reads values back.
    *
-   * With `scalingMatrix` each coordinate is rescaled to the range `[-size / 2, size / 2]`.
+   * Repeated dimensions are reduced to singletons.
+   *
+   * @param data - Tensor with the three coordinates stacked along `stackDim`; the other dimensions are
+   *   `(*other, coils=1, k2, k1, k0)`.
+   * @param options.stackDim - Dimension along which the directions are stacked. Default 0.
+   * @param options.axesOrder - Order of the coordinates in the tensor. Default `'zyx'`.
+   * @param options.repeatDetectionTolerance - Tolerance for detecting repeated dimensions. Trajectory points that
+   *   differ by less count as identical. Default 1e-6.
+   * @param options.gridDetectionTolerance - Tolerance for detecting whether trajectory points are on integer grid
+   *   positions, applied after the rescaling. Default 1e-3.
+   * @param options.scalingMatrix - If given, each coordinate is rescaled such that its largest absolute value is
+   *   half of the matrix size in that direction; a direction of size 1 or without extent becomes zero. By default
+   *   the trajectory is unchanged.
+   * @returns The trajectory.
    */
   static async fromTensor(
     data: Tensor,
@@ -72,17 +117,32 @@ export class KTrajectory extends Dataclass {
     return KTrajectory.create(kz, ky, kx, { repeatDetectionTolerance, gridDetectionTolerance })
   }
 
-  /** Type of the trajectory along kz-ky-kx, as bit flags of `TrajType`. Reads values back. */
+  /**
+   * Type of the trajectory along kz-ky-kx. Reads values back.
+   *
+   * @returns Bit flags of `TrajType` for kz, ky and kx: `ONGRID` if all positions of the coordinate are integers
+   *   within `gridDetectionTolerance`, `SINGLEVALUE` if the coordinate has a single value.
+   */
   async typeAlongKzyx(): Promise<[TrajType, TrajType, TrajType]> {
     return (await this.trajTypes(this.gridDetectionTolerance))[0]
   }
 
-  /** Type of the trajectory along k2-k1-k0, as bit flags of `TrajType`. Reads values back. */
+  /**
+   * Type of the trajectory along k2-k1-k0. Reads values back.
+   *
+   * @returns Bit flags of `TrajType` for k2, k1 and k0: `SINGLEVALUE` if no coordinate changes along the
+   *   dimension, `ONGRID` if all coordinates that change along it are on the grid.
+   */
   async typeAlongK210(): Promise<[TrajType, TrajType, TrajType]> {
     return (await this.trajTypes(this.gridDetectionTolerance))[1]
   }
 
-  /** The trajectory types along kz-ky-kx and along k2-k1-k0. */
+  /**
+   * Types of the trajectory along kz-ky-kx and along k2-k1-k0. Reads values back.
+   *
+   * @param tolerance - How close positions have to be to integers to be on the grid.
+   * @returns The flags for (kz, ky, kx) and for (k2, k1, k0).
+   */
   async trajTypes(tolerance: number): Promise<[[TrajType, TrajType, TrajType], [TrajType, TrajType, TrajType]]> {
     const flags = tidy(() => stack([this.kz, this.ky, this.kx].map((ks) => ks.sub(ks.round()).abs().le(tolerance).all())))
     const onGrid = await flags.data()
@@ -100,7 +160,12 @@ export class KTrajectory extends Dataclass {
     return [typeZyx, type210]
   }
 
-  /** The trajectory as one tensor with the coordinates (kz, ky, kx) stacked along `stackDim`. */
+  /**
+   * Tensor representation of the trajectory.
+   *
+   * @param stackDim - Dimension along which (kz, ky, kx) are stacked. Default 0.
+   * @returns The coordinates, each expanded to the shape of the trajectory, with a new dimension of size 3.
+   */
   asTensor(stackDim = 0): Tensor {
     const shape = this.shape
     return stack(

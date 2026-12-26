@@ -3,12 +3,30 @@ import { cholesky, diagonal, eigh, einsum, eye, item, qr, solveTriangular, tidy 
 import type { Tensor } from '../tensor/index.ts'
 
 /**
- * Orthonormal ROVir coil compression operator `(..., coil, z, y, x) -> (..., compressedCoil, z, y, x)`.
+ * Orthonormal ROVir coil compression operator.
  *
- * ROVir keeps the `nCompressedCoils` virtual coils with the most signal inside the region `roiMask (z, y, x)`
- * relative to the background, its complement: the dominant generalized eigenvectors of the covariances of the
- * prewhitened coil images `img (coil, z, y, x)` in both regions. A QR decomposition makes the compression
- * matrix orthonormal, which keeps the compressed subspace and leaves the noise statistics unchanged.
+ * ROVir emphasizes the signal inside a region of interest while suppressing a background region. The covariances
+ * of the coil images inside the ROI and in the background are estimated, the generalized eigenproblem is solved
+ * by whitening with the background covariance, and the dominant eigenvectors are kept. A small multiple of the
+ * identity is added to the background covariance, which stabilizes the problem if it is close to singular.
+ *
+ * An additional QR step produces an orthonormal compression matrix. This differs from the original formulation
+ * [KIM2021], which uses the generalized eigenvectors directly; they are orthogonal with respect to the background
+ * covariance, not orthonormal. The QR step preserves the compressed subspace but loses the interpretation of the
+ * individual coils by their signal-to-interference ratio and the strict ordering by eigenvalue. The orthonormal
+ * basis is convenient for prewhitened input, because it leaves the noise statistics unchanged.
+ *
+ * References:
+ * - [KIM2021] Kim D, Cauley SF, Nayak KS, Leahy RM, Haldar JP (2021) Region-optimized virtual (ROVir) coils:
+ *   Localization and/or suppression of spatial regions using sensor-domain beamforming. Magn Reson Med 86(1),
+ *   197-212. https://doi.org/10.1002/mrm.28706
+ *
+ * @param img - Prewhitened coil images, shape `(coil, z, y, x)`.
+ * @param roiMask - Mask of shape `(z, y, x)`; nonzero voxels are the ROI. The background is its complement.
+ * @param options.nCompressedCoils - Number of virtual coils to retain, between 1 and the number of coils.
+ * @returns Operator `(..., coil, z, y, x) -> (..., compressedCoil, z, y, x)`.
+ * @throws If the shapes do not match, `nCompressedCoils` is out of range, or the ROI is empty or covers the full
+ *   image.
  */
 export async function rovir(img: Tensor, roiMask: Tensor, options: { nCompressedCoils: number }): Promise<EinsumOp> {
   const { nCompressedCoils } = options

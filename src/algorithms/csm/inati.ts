@@ -6,19 +6,45 @@ import { vectorNorm } from '../../utils/vectorNorm.ts'
 import { extrapolateCsm } from './extrapolate.ts'
 import { normalizeCsm, smoothingWidths } from './walsh.ts'
 
+/** Options of {@link inati}. */
 export interface InatiOptions {
-  /** Number of iterations that refine the combined image and the maps. Default 10. */
+  /** Number of iterations that refine the combined image and the maps, at least 1. Default 10. */
   nIterations?: number
-  /** Extrapolate the maps into low-signal regions. */
+  /** Extrapolate the estimated maps into low-signal regions, see {@link extrapolateCsm}. Default `false`. */
   extrapolate?: boolean
 }
 
 /**
- * Coil sensitivity maps `(..., coils, z, y, x)` from coil images of the same shape using the iterative Inati method.
+ * Calculate coil sensitivity maps using the iterative Inati method [INA2014].
  *
- * Alternates between maps obtained by smoothing the coil images relative to the combined image with a uniform
- * filter of the odd `smoothingWidth`, and the image combined with these maps. The global phase is aligned in
- * each iteration.
+ * An alternating minimization estimates the combined image and the coil sensitivities together. Compared to
+ * covariance-based methods such as {@link walsh} it needs less memory and enforces spatial phase coherence.
+ *
+ * The algorithm follows these steps:
+ *
+ * 1. Initialize the combined image by combining the coils with the normalized sum of each coil image over space.
+ * 2. For `nIterations` iterations:
+ *    - Update the maps by multiplying the coil images with the conjugate combined image, smoothing the result
+ *      with a uniform filter and normalizing over the coils.
+ *    - Update the combined image with the new maps (SENSE combination).
+ *    - Align the global phase, which avoids phase singularities and keeps the maps smooth.
+ * 3. Normalize the maps to unit 2-norm over the coils.
+ *
+ * Leading dimensions are processed independently. Use `CsmData` to keep the maps together with their header.
+ *
+ * References:
+ * - [INA2013] Inati S, Hansen M, Kellman P (2013) A solution to the phase problem in adaptive coil combination.
+ *   Proceedings of the 21st Annual Meeting of ISMRM, Salt Lake City, USA, 2672.
+ * - [INA2014] Inati S, Hansen M, Kellman P (2014) A Fast Optimal Method for Coil Sensitivity Estimation and
+ *   Adaptive Coil Combination for Complex Images. Proceedings of Joint Annual Meeting ISMRM-ESMRMB, Milan,
+ *   Italy, 7115.
+ *
+ * @param coilImg - Images of each coil element, shape `(..., coils, z, y, x)`.
+ * @param smoothingWidth - Size in voxels of the smoothing kernel along z, y and x, which has to be odd. A number is
+ *   used for y and x, and for z if there is more than one slice.
+ * @param options - See {@link InatiOptions}.
+ * @returns Coil sensitivity maps, shape `(..., coils, z, y, x)`.
+ * @throws If `nIterations` is below 1 or a smoothing width is even.
  */
 export function inati(coilImg: Tensor, smoothingWidth: SpatialDimension<number> | number, options: InatiOptions = {}): Tensor {
   const { nIterations = 10, extrapolate = false } = options

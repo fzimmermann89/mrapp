@@ -9,30 +9,69 @@ import type { OptimizerStatus } from './OptimizerStatus.ts'
 import { evaluate } from './parameters.ts'
 import type { Objective } from './parameters.ts'
 
+/** Status that {@link pgd} passes to its callback. */
 export interface PGDStatus extends OptimizerStatus {
+  /** Stepsize of the iteration that just finished, after backtracking. */
   stepsize: number
-  /** The objective `f(x) + g(x)`. */
+  /** Evaluates the objective `f(x) + g(x)` at the given variables. */
   objective: (...x: Tensor[]) => Tensor
 }
 
+/** Options of {@link pgd}. */
 export interface PGDOptions {
-  /** Step of the gradient step; the initial step if backtracking is used. */
+  /** Stepsize of the gradient step: constant without backtracking, otherwise the initial stepsize. Default 1. */
   stepsize?: number
+  /** Number of iterations. Default 128. */
   maxIterations?: number
-  /** Factor in [0, 1] by which the step is reduced by the backtracking rule of Beck and Teboulle. One disables it. */
+  /**
+   * Factor in `[0, 1]` by which the stepsize is multiplied until the backtracking rule of [BE2009] is fulfilled.
+   * Default 1, which disables backtracking.
+   */
   backtrackFactor?: number
-  /** Update the momentum as `t_n = (n + 2) / 3` (Chambolle and Dossal), for which the iterates converge. */
+  /**
+   * By default the momentum variable `t` is updated as in [BE2009], `t_{n+1} = (1 + sqrt(1 + 4 t_n^2)) / 2`. If
+   * `true`, it is updated as suggested by [CHAM2015], `t_n = (n + a - 1) / a` for `n >= 1` with `a = 3`, which
+   * ensures the convergence of the iterates. Default `false`.
+   */
   convergentIteratesVariant?: boolean
-  /** Called after each iteration. It may be async, and returning `false` stops the iterations. */
+  /** Called after each iteration. It may be async. If it returns `false`, the algorithm stops at that iteration. */
   callback?: (status: PGDStatus) => boolean | void | Promise<boolean | void>
 }
 
 /**
- * Accelerated proximal gradient descent (FISTA) for `min_x f(x) + g(x)`.
+ * Proximal gradient descent with acceleration (FISTA) for solving `min_x f(x) + g(x)`.
  *
- * `f` is convex and differentiable with an `L`-Lipschitz gradient, `g` is convex with a proximal mapping; for
- * several variables it is a separable sum. Without backtracking the step has to be in `(0, 1 / L)`. The result
- * is a tensor for an initial tensor and has one tensor per variable for a list.
+ * `f` is convex and differentiable with an `L`-Lipschitz gradient. `g` is convex, possibly non-smooth, with a
+ * computable proximal mapping; it is a single functional or, for several variables, a
+ * `ProximableFunctionalSeparableSum`. Each iteration computes
+ *
+ * ```text
+ * x_{n+1} = prox_{s g}(y_n - s grad f(y_n))
+ * y_{n+1} = x_{n+1} + (t_n - 1) / t_{n+1} (x_{n+1} - x_n)
+ * ```
+ *
+ * with the stepsize `s` and `y_0 = x_0`, `t_0 = 1`.
+ *
+ * For a fixed stepsize the algorithm converges globally if the stepsize is in `(0, 1 / L)`. Often
+ * `f(x) = 1/2 ||A x - y||^2` with a linear operator `A`; the condition is then `(0, 1 / ||A||_2^2)`. With
+ * backtracking the stepsize is reduced until `f(x) <= f(y) + <grad f(y), x - y> + ||x - y||^2 / (2 s)`, up to
+ * rounding errors, and a non-finite `f(x)` is not accepted.
+ *
+ * There is no convergence check: `maxIterations` iterations are run unless the callback returns `false`.
+ *
+ * References:
+ * - [BE2009] Beck A, Teboulle M (2009) A Fast Iterative Shrinkage-Thresholding Algorithm for Linear Inverse
+ *   Problems. SIAM Journal on Imaging Sciences. https://www.ceremade.dauphine.fr/~carlier/FISTA
+ * - [CHAM2015] Chambolle A, Dossal C (2015) On the convergence of the iterates of "FISTA". Journal of Optimization
+ *   Theory and Applications. https://inria.hal.science/hal-01060130v3
+ *
+ * @param f - Convex, differentiable functional.
+ * @param g - Convex, possibly non-smooth functional with a computable proximal mapping.
+ * @param initialValue - Initial value of the solution: a tensor, or a list with one tensor per variable.
+ * @param options - See {@link PGDOptions}.
+ * @returns An approximate solution of the minimization problem: a tensor if `initialValue` is a tensor and a list
+ *   if it is a list.
+ * @throws If `backtrackFactor` is outside of `[0, 1]` or if the stepsize becomes smaller than 1e-30.
  */
 export async function pgd<T extends Output>(
   f: Objective,

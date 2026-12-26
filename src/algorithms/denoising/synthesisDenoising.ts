@@ -9,32 +9,57 @@ import { pgd } from '../optimizers/pgd.ts'
 import type { PGDStatus } from '../optimizers/pgd.ts'
 import { coefficientWeight } from './analysisDenoising.ts'
 
+/** Options of {@link synthesisDenoising}. */
 export interface SynthesisDenoisingOptions {
-  /** Initial coefficients of the shape of the adjoint of the operator applied to the image, by default zero. */
+  /**
+   * Initial coefficients of exactly the shape of the adjoint of the synthesis operator applied to the image.
+   * Default: zeros with the dtype of that adjoint.
+   */
   initialCodes?: Tensor
-  /** Maximum number of accelerated PGD iterations. */
+  /** Maximum number of accelerated PGD iterations, at least 1. Default 100. */
   maxIterations?: number
-  /** Tolerance of the relative change of the coefficients. Zero disables early stopping. */
+  /** Nonnegative tolerance of the relative change of the coefficients. Default 0, which disables early stopping. */
   tolerance?: number
-  /** Maps images to a penalty that defines a smooth baseline, e.g. a scaled `FiniteDifferenceOp`. */
+  /**
+   * Map from images to a penalty that defines the smooth baseline, including its strength and its boundaries, e.g.
+   * a `FiniteDifferenceOp` along the last two dimensions scaled by `sqrt(beta)`. By default there is no baseline.
+   */
   lowPassOperator?: LinearOperator
-  /** Maximum number of CG iterations for the baseline. */
+  /** Maximum number of CG iterations for the baseline, at least 1. Default 32. */
   maxIterationsLowPass?: number
-  /** Absolute tolerance of the residual norm of CG for the baseline. */
+  /**
+   * Positive absolute tolerance of the residual norm of CG for the baseline; choose it according to the scale of
+   * the image. Default 1e-6.
+   */
   toleranceLowPass?: number
 }
 
 /**
  * Denoise by synthesis sparse coding with backtracked accelerated PGD.
  *
- * Solves `c* = argmin_c 1/2 ||D c - y||^2 + sum_i w_i |c_i|` for the synthesis operator `D`, which maps
- * coefficients to images, and returns `D c*`. Complex coefficients are penalised by their magnitude.
+ * Without a low-pass operator, solves `c* = argmin_c 1/2 ||D c - y||_2^2 + sum_i w_i |c_i|` with {@link pgd} and
+ * returns `D c*`. Complex coefficients are penalized by their magnitude.
  *
- * With a low pass operator `B` the baseline `b = argmin_b 1/2 ||b - y||^2 + 1/2 ||B b||^2` is computed first
- * with CG, then the residual `y - b` is coded and `b + D c*` is returned.
+ * For convolutional denoising, use a `ConvolutionOp` that maps coefficient channels to one output channel,
+ * followed by a `RearrangeOp('1 ... -> ...')` that removes that channel. Alternatively use the adjoint of an
+ * operator from images to coefficients; that paired model can differ from a forward convolution in the
+ * conventions for kernel and boundary.
  *
- * PGD starts with the step 0.9 divided by the estimated squared norm of `D`. The result has the type and shape
- * of `idata`, a tensor or an `IData`, whose header is kept.
+ * With a low-pass operator `B`, first the baseline `b = argmin_b 1/2 ||b - y||_2^2 + 1/2 ||B b||_2^2` is computed
+ * with {@link cg} on `(I + B^H B) b = y`. Then the residual `y - b` is coded with the objective above and
+ * `b + D c*` is returned. This is an explicit two-stage model, in general different from analysis denoising.
+ *
+ * PGD starts with the stepsize 0.9 divided by the estimated squared norm of `D`, or 1 if the norm is zero, with
+ * backtracking by a factor of 0.5 as a safeguard.
+ *
+ * @param idata - Noisy image, as a tensor or an `IData`.
+ * @param synthesisOperator - Linear map `D` from coefficients to images, with a true adjoint. The adjoint applied
+ *   to the image determines shape and dtype of the coefficients.
+ * @param regularizationWeight - Nonnegative finite scalar, or a map that broadcasts to the shape of the coefficients
+ *   without expanding it.
+ * @param options - See {@link SynthesisDenoisingOptions}.
+ * @returns Denoised image of the type and shape of `idata`. For an `IData` the header is kept.
+ * @throws If an option, the image, the weight or the initial coefficients are invalid.
  */
 export async function synthesisDenoising<Image extends Tensor | IData>(
   idata: Image,

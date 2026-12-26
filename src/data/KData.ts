@@ -31,7 +31,9 @@ import { isTwixFile, readTwix } from './twix.ts'
 import { KTrajectoryCalculator } from './trajCalculators/KTrajectoryCalculator.ts'
 import { KTrajectoryIsmrmrd } from './trajCalculators/KTrajectoryIsmrmrd.ts'
 
+/** Acquisition indices that make up the other dimensions, the last one being the most significant. */
 const OTHER_LABELS = ['average', 'slice', 'contrast', 'phase', 'repetition', 'set', 'user0', 'user1', 'user2', 'user3', 'user4', 'user7'] as const
+/** Acquisition indices by which the readouts are sorted, the last one being the most significant. */
 const KDIM_SORT_LABELS = ['k1', 'k2', ...OTHER_LABELS] as const
 
 /** Decides from the header of an acquisition whether it is used. */
@@ -64,6 +66,7 @@ function distinctCounts(rows: ArrayLike<number>[], n: number): number[] {
   return [...new Set(counts.values())].sort((a, b) => a - b)
 }
 
+/** The first bytes of an HDF5 file. */
 const HDF5_SIGNATURE = [0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]
 
 /** The first `length` bytes of a file of the host file system, by default all of it. Only under Node. */
@@ -79,15 +82,26 @@ async function readPath(path: string, length = Infinity): Promise<Uint8Array> {
   }
 }
 
-/** MR raw data / k-space data. */
+/**
+ * MR raw data / k-space data.
+ *
+ * Holds the complex k-space samples together with the trajectory at which they were acquired and the header.
+ * The data are loaded from MR2, ISMRMRD or Siemens Twix files with `KData.fromFile`. Writing ISMRMRD files and
+ * reading Bruker data are not available.
+ */
 export class KData extends Dataclass {
   /** Header information of the k-space data. */
   header: KHeader
-  /** K-space data with shape `(*other, coils, k2, k1, k0)`. */
+  /** K-space data with shape `(*other, coils, k2, k1, k0)`, complex, in arbitrary units. */
   data: Tensor
-  /** K-space trajectory along kz, ky and kx with shape `(*other, 1, k2, k1, k0)`. */
+  /** K-space trajectory along kz, ky and kx with shape `(*other, 1, k2, k1, k0)` or broadcastable to it. */
   traj: KTrajectory
 
+  /**
+   * @param header - Header of the k-space data.
+   * @param data - K-space data of shape `(*other, coils, k2, k1, k0)`.
+   * @param traj - K-space trajectory, broadcastable to `(*other, 1, k2, k1, k0)`. The shapes are not checked.
+   */
   constructor(header: KHeader, data: Tensor, traj: KTrajectory) {
     super()
     this.header = header
@@ -103,6 +117,17 @@ export class KData extends Dataclass {
    * `KData` and need no `trajectory`. ISMRMRD and Twix require one, and Twix a calculator or a `KTrajectory`.
    * `datasetIdx` selects the ISMRMRD dataset group among the sorted names or the Twix measurement (RAID entry),
    * by default the last one. `trajectory` and the other options are those of `fromIsmrmrd`.
+   *
+   * @param source - Content of the file, a `File` or `Blob`, or under Node the path of the file.
+   * @param trajectory - The trajectory, a trajectory calculator, or `KTrajectoryIsmrmrd` to use the trajectory
+   *   stored in an ISMRMRD file.
+   * @param options.headerOverwrites - Header values that are used instead of those of the file.
+   * @param options.datasetIdx - Index of the dataset or measurement. Default -1, the last one.
+   * @param options.acquisitionFilterCriterion - Selects the acquisitions that are used. Default: imaging
+   *   acquisitions. `null` keeps all.
+   * @param options.fileFormat - Format of the file. Default: detected from the content.
+   * @returns The k-space data.
+   * @throws If the format is unknown, the trajectory is missing or unsuited for the format, or see `fromIsmrmrd`.
    */
   static override async fromFile<T extends Dataclass>(
     this: abstract new (...args: never[]) => T,
@@ -145,6 +170,21 @@ export class KData extends Dataclass {
    * acquisitions. Only acquisitions accepted by `acquisitionFilterCriterion` are used, by default those for
    * imaging; `null` keeps all. The data are sorted and reshaped to `(other, coils, k2, k1, k0)` by the
    * acquisition indices, see `reshapeByIdx`.
+   *
+   * If the acquisitions differ in the number of coils, those with the number of receiver channels of the header
+   * are used; if they differ in the number of samples after discarding `discard_pre` and `discard_post`, those
+   * with the most samples. Both log a warning. Data of the vendor Siemens are complex conjugated. Time stamps are
+   * converted as Siemens time stamps unless the vendor is OSI2.
+   *
+   * @param ismrmrdHeader - ISMRMRD header, parsed or as XML text.
+   * @param acquisitions - The acquisitions, as one host array per header field and the samples per acquisition.
+   * @param trajectory - The trajectory, a trajectory calculator, or `KTrajectoryIsmrmrd`.
+   * @param options.headerOverwrites - Header values that are used instead of those of the ISMRMRD header.
+   * @param options.acquisitionFilterCriterion - Selects the acquisitions that are used.
+   * @param options.headerDefaults - Header values that are used if the ISMRMRD header does not provide them.
+   * @returns The k-space data.
+   * @throws If no acquisition passes the filter, the trajectory does not match the shape of the data, or the
+   *   header lacks required values.
    */
   static async fromIsmrmrd(
     ismrmrdHeader: IsmrmrdHeader | string,
@@ -262,7 +302,11 @@ export class KData extends Dataclass {
    *
    * Readouts are sorted by the indices k1, k2, average, slice, contrast, phase, repetition, set and the user
    * indices 0 to 4 and 7, the last one being the most significant. All combinations of the indices other than
-   * k1 and k2 need the same number of readouts, otherwise the result has shape `(acquisitions, coils, 1, 1, k0)`.
+   * k1 and k2 need the same number of readouts, otherwise the result has shape `(acquisitions, coils, 1, 1, k0)`
+   * and a warning is logged. If in addition all combinations with k2 have the same number of readouts, that is
+   * the size of k1; otherwise all readouts of a combination are along k2. Reads values back.
+   *
+   * @returns The sorted and reshaped k-space data, with repeated dimensions of header and trajectory reduced.
    */
   async reshapeByIdx(): Promise<this> {
     const shape = this.shape
@@ -329,7 +373,12 @@ export class KData extends Dataclass {
     })
   }
 
-  /** Remove singleton dimensions. Warns if one of the dimensions (coils, k2, k1, k0) is removed. */
+  /**
+   * Remove singleton dimensions. Warns if one of the dimensions (coils, k2, k1, k0) is removed.
+   *
+   * @param dims - Dimensions to remove, by default all singleton dimensions.
+   * @returns The squeezed k-space data.
+   */
   override squeeze(dims?: number | readonly number[]): this {
     const shape = this.shape
     const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeIndices(shape.length, dims)
@@ -344,6 +393,7 @@ export class KData extends Dataclass {
     return super.squeeze(dims)
   }
 
+  /** Class name and shape, the data tensor, the trajectory and the header. */
   override toString(): string {
     const indent = (text: string): string => text.split('\n').join('\n   ')
     return [super.toString().split('\n')[0], `  data: ${this.data}`, `  traj: ${indent(this.traj.toString())}`, `  header:  ${indent(this.header.toString())}`].join('\n')
@@ -355,12 +405,29 @@ export class KData extends Dataclass {
    * By default one compression is computed from all data. `batchDims` are dimensions along which separate
    * compressions are computed; alternatively `jointDims` are the dimensions that share a compression. With
    * `rotate` a varimax rotation distributes the signal more equally across the compressed coils.
+   *
+   * @param nCompressedCoils - Number of compressed coils.
+   * @param options.batchDims - Dimensions which are treated as batch dimensions: a separate compression is
+   *   computed for each of their elements. Default: none.
+   * @param options.jointDims - Dimensions over which the compression is computed jointly; all others except the
+   *   coils are batch dimensions. Only one of `batchDims` and `jointDims` can be given.
+   * @param options.rotate - Apply a varimax rotation to the compression. Default `false`.
+   * @returns A copy with the data of shape `(*other, nCompressedCoils, k2, k1, k0)`.
+   * @throws If there are fewer coils than `nCompressedCoils`, both `batchDims` and `jointDims` are given, or the
+   *   coil dimension is one of them.
    */
   compressCoils(nCompressedCoils: number, options: { batchDims?: readonly number[]; jointDims?: readonly number[]; rotate?: boolean } = {}): this {
     return this.compressCoilsWithOp(nCompressedCoils, options)[0]
   }
 
-  /** As `compressCoils`, and return the compression operator as well. */
+  /**
+   * As `compressCoils`, and return the compression operator as well.
+   *
+   * @param nCompressedCoils - Number of compressed coils.
+   * @param options - As for `compressCoils`.
+   * @returns The compressed data and the operator that maps data of shape `(*other, coils, k2, k1, k0)` to the
+   *   compressed coils, e.g. to compress other data in the same way.
+   */
   compressCoilsWithOp(
     nCompressedCoils: number,
     options: { batchDims?: readonly number[]; jointDims?: readonly number[]; rotate?: boolean } = {},
@@ -400,7 +467,10 @@ export class KData extends Dataclass {
    *
    * `size` are the calibration widths; a number gives a square in 2D or a cube in 3D. Without `size` the largest
    * adequately covered centered square or cube shared by all batches is used. Cartesian samples are extracted
-   * exactly, non-Cartesian samples are gridded approximately. See `prepareAcs`.
+   * exactly, non-Cartesian samples are gridded approximately. See `prepareAcs`. Reads values back.
+   *
+   * @param size - Width of the calibration region along each direction.
+   * @returns The calibration k-space.
    */
   acs(size?: number | SpatialDimension<number>): Promise<Tensor> {
     return prepareAcs(this, size)
@@ -410,6 +480,11 @@ export class KData extends Dataclass {
    * A copy with the coils decorrelated by the noise prewhitening matrix, see `prewhitenKspace`.
    *
    * `knoise` are noise measurements, as `KNoise` or as a tensor of shape `(coils, k0)` or `(..., coils, k0)`.
+   *
+   * @param knoise - Noise measurements.
+   * @param scaleFactor - Scales the noise covariance, e.g. to account for different receiver bandwidths of
+   *   noise and data. Default 1.
+   * @returns The prewhitened k-space data.
    */
   prewhiten(knoise: KNoise | Tensor, scaleFactor: number | Tensor = 1.0): this {
     let noise = knoise
@@ -428,6 +503,13 @@ export class KData extends Dataclass {
    * `width` is the full support of the Hann window or the full width at half maximum of the Gaussian window,
    * by default the encoding matrix. With `radial` the Hann window acts on the radius instead of separately on
    * each direction.
+   *
+   * @param options.width - Width of the window in k-space samples along (z, y, x); a number is used for all
+   *   directions.
+   * @param options.window - Kind of window. Default `'hann'`.
+   * @param options.radial - Use a radial Hann window. Has no effect on the Gaussian window. Default `false`.
+   * @returns The apodized k-space data.
+   * @throws If the window is unknown.
    */
   apodize(options: { width?: number | SpatialDimension<number>; window?: 'hann' | 'gaussian'; radial?: boolean } = {}): this {
     const { width, window = 'hann', radial = false } = options
@@ -452,7 +534,11 @@ export class KData extends Dataclass {
    * Remove oversampling along the readout direction.
    *
    * The data are transformed along k0 to image space, cropped to the size of the reconstruction matrix and
-   * transformed back. The trajectory is cropped accordingly, which is valid for Cartesian readouts.
+   * transformed back. The trajectory is cropped accordingly, which is valid for Cartesian readouts. The encoding
+   * matrix and the encoding field of view along x are set to those of the reconstruction.
+   *
+   * @returns A copy without oversampling, or this object if there is no oversampling.
+   * @throws If the reconstruction matrix is larger along x than the encoding matrix.
    */
   removeReadoutOs(): this {
     const { reconMatrix, encodingMatrix } = this.header
@@ -481,7 +567,16 @@ export class KData extends Dataclass {
    * acquired values, `'homodyne'` uses ramp weighting; `nIterations` is the number of POCS iterations.
    *
    * Returns data with the completed k-space, a full Cartesian trajectory and updated k1 and k2 indices. The
-   * other metadata of a synthesized line are those of the nearest acquired line.
+   * other metadata of a synthesized line are those of the next acquired line towards higher k, or of the last
+   * acquired line. Reads values back.
+   *
+   * @param dim - The partial Fourier dimension, one of the last three. Default -2 (k1).
+   * @param method - `'pocs'` (default) or `'homodyne'`, see `pocs` and `homodyne`.
+   * @param options.nIterations - Number of POCS iterations.
+   * @returns K-space data of shape `(*other, coils, z, y, x)` of the encoding matrix.
+   * @throws If `dim` is not one of the last three dimensions, the method is unknown, the trajectory is not
+   *   separable, not on the integer grid, outside of the encoding matrix or has repeated positions, or a
+   *   direction other than `dim` is not fully sampled.
    */
   async partialFourier(dim = -2, method: 'pocs' | 'homodyne' = 'pocs', options: { nIterations?: number } = {}): Promise<this> {
     const data = this.data.expand(broadcastShapes(this.data.shape, this.traj.shape))
@@ -544,6 +639,11 @@ export class KData extends Dataclass {
    *
    * The other dimensions are flattened to one dimension. The elements are ordered as `subsetIdx`. Reads values
    * back.
+   *
+   * @param subsetIdx - Values of the index that are selected.
+   * @param subsetLabel - Name of the index.
+   * @returns K-space data of shape `(selected, coils, k2, k1, k0)`.
+   * @throws If one of `subsetIdx` does not occur in the index.
    */
   async selectOtherSubset(subsetIdx: readonly number[], subsetLabel: 'average' | 'slice' | 'contrast' | 'phase' | 'repetition' | 'set'): Promise<this> {
     const nOther = this.data.shape.slice(0, -4)

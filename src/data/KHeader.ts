@@ -11,8 +11,15 @@ import type { IsmrmrdHeader } from './ismrmrd/IsmrmrdHeader.ts'
 import type { KTrajectoryCalculator } from './trajCalculators/KTrajectoryCalculator.ts'
 import type { KTrajectoryIsmrmrd } from './trajCalculators/KTrajectoryIsmrmrd.ts'
 
+/** Value of the text fields that are not known. */
 const UNKNOWN = 'unknown'
 
+/**
+ * The fields of a `KHeader`, as taken by its constructor. Matrices and fields of view are required.
+ *
+ * The timing parameters are lists, or tensors of shape `(*other, coils=1, k2, k1, k0)` or broadcastable to it if
+ * they differ between the acquisitions; an empty list means unknown.
+ */
 export interface KHeaderFields {
   /** Dimensions of the reconstruction matrix. */
   reconMatrix: SpatialDimension<number>
@@ -40,50 +47,91 @@ export interface KHeaderFields {
   tr?: number[] | Tensor
   /** Echo spacing [s]. */
   echoSpacing?: number[] | Tensor
-  /** Number of echoes in a multi-echo acquisition. */
+  /** Number of echoes in a multi-echo acquisition. Default 1. */
   echoTrainLength?: number
+  /** Type of sequence. Default `'unknown'`. */
   sequenceType?: string
-  /** Scanner model. */
+  /** Scanner model. Default `'unknown'`. */
   model?: string
-  /** Scanner vendor. */
+  /** Scanner vendor. Default `'unknown'`. */
   vendor?: string
+  /** Name of the acquisition protocol. Default `'unknown'`. */
   protocolName?: string
+  /** Type of trajectory. Default `'other'`. */
   trajectoryType?: TrajectoryType
+  /** Measurement ID. Default `'unknown'`. */
   measurementId?: string
+  /** Name of the patient. Default `'unknown'`. */
   patientName?: string
+  /** Patient position. Default head first supine. */
   patientPosition?: PatientPosition
-  /** Miscellaneous parameters, for information only. */
+  /**
+   * Miscellaneous parameters. They are for information only; reconstruction algorithms should not rely on them.
+   */
   misc?: Record<string, unknown>
 }
 
+/** Date and time from an ISMRMRD date `YYYY-MM-DD` and time `hh:mm:ss`, as local time; midnight without a time. */
 const parseDateTime = (date: string, time?: string): Date => new Date(`${date.slice(0, 10)}T${time?.match(/^\d{2}:\d{2}:\d{2}(\.\d+)?/)?.[0] ?? '00:00:00'}`)
 
-/** MR raw data header. */
+/**
+ * MR raw data header.
+ *
+ * All information that is not covered by the fields is stored in `misc`. The library does not rely on this
+ * information, and it is neither guaranteed to be present nor to be correct.
+ */
 export class KHeader extends Dataclass implements KHeaderFields {
+  /** Dimensions of the reconstruction matrix. */
   reconMatrix: SpatialDimension<number>
+  /** Dimensions of the encoded k-space matrix. */
   encodingMatrix: SpatialDimension<number>
+  /** Field of view of the reconstructed image [m]. */
   reconFov: SpatialDimension<number>
+  /** Field of view of the image encoded by the k-space trajectory [m]. */
   encodingFov: SpatialDimension<number>
+  /** Information of the acquisitions (i.e. readout lines). */
   acqInfo: AcqInfo
+  /** Trajectory or source used to construct the k-space coordinates. */
   trajectory?: KTrajectoryCalculator | KTrajectoryIsmrmrd | KTrajectory
+  /** Lamor frequency of hydrogen nuclei [Hz]. */
   lamorFrequencyProton?: number
+  /** Date and time of the acquisition. */
   datetime?: Date
+  /** Echo time [s]. */
   te: number[] | Tensor
+  /** Inversion time [s]. */
   ti: number[] | Tensor
+  /** Flip angle [rad]. */
   fa: number[] | Tensor
+  /** Repetition time [s]. */
   tr: number[] | Tensor
+  /** Echo spacing [s]. */
   echoSpacing: number[] | Tensor
+  /** Number of echoes in a multi-echo acquisition. */
   echoTrainLength: number
+  /** Type of sequence. */
   sequenceType: string
+  /** Scanner model. */
   model: string
+  /** Scanner vendor. */
   vendor: string
+  /** Name of the acquisition protocol. */
   protocolName: string
+  /** Type of trajectory. */
   trajectoryType: TrajectoryType
+  /** Measurement ID. */
   measurementId: string
+  /** Name of the patient. */
   patientName: string
+  /** Patient position. */
   patientPosition: PatientPosition
+  /** Miscellaneous parameters, for information only. */
   misc: Record<string, unknown>
 
+  /**
+   * @param fields - The fields of the header. Fields that are not given get their default.
+   * @throws If a matrix or a field of view is missing.
+   */
   constructor(fields: KHeaderFields) {
     super()
     const missing = (['reconMatrix', 'encodingMatrix', 'reconFov', 'encodingFov'] as const).filter((name) => !fields[name])
@@ -115,7 +163,7 @@ export class KHeader extends Dataclass implements KHeaderFields {
     this.misc = fields.misc ?? {}
   }
 
-  /** Flip angle in degree. */
+  /** Flip angle in degree. A warning is logged if the flip angle is not defined. */
   get faDegree(): number[] | Tensor {
     if (!(this.fa instanceof Tensor) && !this.fa.length) console.warn('Flip angle is not defined.')
     return radToDeg(this.fa)
@@ -124,8 +172,18 @@ export class KHeader extends Dataclass implements KHeaderFields {
   /**
    * Create a header from an ISMRMRD header and the acquisition information.
    *
-   * `defaults` are used for parameters that the ISMRMRD header does not provide, `overwrite` replaces
-   * parameters. The parsed ISMRMRD header is kept in `misc`.
+   * Times are converted from ms to s, the flip angle from degree to rad and fields of view from mm to m. The
+   * parsed ISMRMRD header is kept in `misc`.
+   *
+   * @param header - ISMRMRD header.
+   * @param acqInfo - Acquisition information.
+   * @param options.defaults - Values that are used if the information is missing in the header.
+   * @param options.overwrite - Values that are used independent of the header.
+   * @param options.encodingNumber - Index of the encoding to consider, as an ISMRMRD header can contain several.
+   *   Default 0.
+   * @returns The header.
+   * @throws If the encoding number is out of range, or a matrix or field of view is neither in the header nor in
+   *   the defaults.
    */
   static fromIsmrmrd(
     header: IsmrmrdHeader,
@@ -171,7 +229,14 @@ export class KHeader extends Dataclass implements KHeaderFields {
     return new KHeader({ ...parameters, ...overwrite } as KHeaderFields)
   }
 
-  /** Create an ISMRMRD header. The encoding limits are read back from the acquisition indices. */
+  /**
+   * Create an ISMRMRD header. Reads values back.
+   *
+   * The header is built from the fields only: unlike in the Python package, the ISMRMRD header kept in `misc` is
+   * not used. The encoding limits are the smallest and largest acquisition indices, with a center of zero.
+   *
+   * @returns ISMRMRD header with a single encoding, in the units of ISMRMRD (ms, degree, mm).
+   */
   async toIsmrmrd(): Promise<IsmrmrdHeader> {
     const values = async (value: number[] | Tensor): Promise<number[]> => (value instanceof Tensor ? Array.from(await value.data()) : value)
     const pad = (n: number): string => String(n).padStart(2, '0')

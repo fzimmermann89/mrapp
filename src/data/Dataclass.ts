@@ -8,39 +8,57 @@ import { broadcastShapesExcept, broadcastedConcatenate, broadcastedRearrange, no
 import { ARRAYS, openHdf5 } from './ismrmrd/readIsmrmrd.ts'
 import type { IsmrmrdSource, OpenFile } from './ismrmrd/readIsmrmrd.ts'
 
-/** Thrown if the shapes of the fields of a container cannot be broadcast. */
+/** Thrown if the fields of a container cannot be broadcast to a common shape. */
 export class InconsistentShapeError extends Error {
+  /**
+   * @param shapes - The shapes of the fields.
+   */
   constructor(shapes: Shape[]) {
     super(`The shapes of the fields are not broadcastable. Found shapes: ${shapes.map((s) => `[${s}]`).join(', ')}.`)
   }
 }
 
-/** Field values other than tensors and containers that take part in the operations of a container, e.g. `Rotation`. */
+/**
+ * Field values other than tensors and containers that take part in the operations of a container, e.g.
+ * `Rotation` and `SpatialDimension`.
+ */
 export interface DataclassLike extends HasIndex {
+  /** Batch shape of the object. */
   readonly shape: Shape
+  /** Reduce dimensions along which the values repeat within `tol` to singletons; only `dims` if given. */
   reduceRepeats(tol?: number, dims?: readonly number[]): Promise<this>
+  /** Rearrange with an einops pattern that describes `broadcastedShape`, the shape of the surrounding container. */
   broadcastedRearrange(pattern: string, broadcastedShape: Shape, sizes?: Record<string, number>): this
+  /** Concatenate with other instances along `dim`. */
   concatenate(others: this[], dim: number): this
+  /** A view broadcast to `shape`. */
   expand(shape: Shape): this
+  /** Whether `other` holds the same values. */
   equals?(other: unknown): Promise<boolean>
 }
 
+/** Whether `value` is a field value that implements `DataclassLike`. */
 const isLike = (value: unknown): value is DataclassLike =>
   typeof value === 'object' && value !== null && !(value instanceof Tensor) && !(value instanceof Dataclass) && 'indexWith' in value
 
+/** Whether `value` has a shape that enters the shape of the container. */
 const hasShape = (value: unknown): value is { shape: Shape } =>
   typeof value === 'object' && value !== null && 'shape' in value && Array.isArray((value as { shape: unknown }).shape)
 
 /** The fields of a container as stored in an MR2 file, with camelCase names. */
 type Mr2Fields = Record<string, any>
 
+/** Version of the MR2 format that is read. */
 const MR2_VERSION = 1
+/** Functions that create the objects of the registered classes, by the name of the Python class. */
 const MR2_CLASSES = new Map<string, (fields: Mr2Fields) => unknown>()
 
 /**
  * Make a class loadable from MR2 files.
  *
- * `className` is the name of the Python class, `create` builds the object from the stored fields.
+ * @param className - Name of the Python class, as stored in the attribute `class_name` of the file.
+ * @param create - Builds the object from the stored fields. The names of the fields are converted to camelCase and
+ *   fields stored as `None` are missing.
  */
 export function registerMr2(className: string, create: (fields: Mr2Fields) => unknown): void {
   MR2_CLASSES.set(className, create)
@@ -103,11 +121,24 @@ function mr2LoadFromGroup(module: OpenFile['module'], group: Group): unknown {
  * values. Tensors are immutable, so copies of a container share them. Fields store dimensions along which their
  * values repeat as singletons; the shape of a container is the shape its fields broadcast to.
  *
+ * The base class adds to the fields:
+ * - `apply` and `applyTensors`, which apply a function to all fields,
+ * - `clone` and `detach`,
+ * - indexing, rearranging, splitting and concatenating of all fields at once,
+ * - loading from MR2 files.
+ *
  * Collapsing repeated dimensions needs the values on the host. `await X.create(...)` therefore takes the place
- * of the Python constructors, which collapse them; `new X(...)` keeps the fields as they are.
+ * of the Python constructors, which collapse them; `new X(...)` keeps the fields as they are. There are no
+ * devices and no conversion of the precision: tensors are float32 or complex64.
  */
 export abstract class Dataclass {
-  /** Create a container and reduce the dimensions along which the values of a field repeat to singletons. Reads values back. */
+  /**
+   * Create a container and reduce the dimensions along which the values of a field repeat to singletons. Reads
+   * values back.
+   *
+   * @param args - Arguments of the constructor of the class.
+   * @returns The container. Nested containers are kept as they are.
+   */
   static create<T extends Dataclass, A extends unknown[]>(this: new (...args: A) => T, ...args: A): Promise<T> {
     return new this(...args).reduceRepeats(undefined, undefined, false)
   }
@@ -115,9 +146,13 @@ export abstract class Dataclass {
   /**
    * Load a container from an MR2 file.
    *
-   * MR2 is a file format of the Python package based on HDF5, written by `save_as_mr2`. `source` is the content
-   * of the file, a browser `File` or `Blob`, or under Node the path of the file. The file has to hold an object
-   * of exactly this class, not of a subclass.
+   * MR2 is a file format of the Python package based on HDF5, a simple serialization of its dataclasses that is
+   * written by `save_as_mr2`. Floating point numbers are read as float32, complex numbers as complex64 and
+   * integers as int32. A warning is logged if the version of the file is not 1. There is no writing of MR2 files.
+   *
+   * @param source - Content of the file, a browser `File` or `Blob`, or under Node the path of the file.
+   * @returns The container. The file has to hold an object of exactly this class, not of a subclass.
+   * @throws If the file holds another class or a class or type that is not supported.
    */
   static async fromFile<T extends Dataclass>(this: abstract new (...args: never[]) => T, source: IsmrmrdSource): Promise<T> {
     const { module, file, close } = await openHdf5(source)
@@ -132,7 +167,12 @@ export abstract class Dataclass {
     }
   }
 
-  /** Identify MR2 storage in an HDF5 file. */
+  /**
+   * Identify MR2 storage in an HDF5 file.
+   *
+   * @param source - Content of an HDF5 file, a browser `File` or `Blob`, or under Node the path of the file.
+   * @returns Whether the root of the file has the attributes `class_name` and `py_module`.
+   */
   static async isMr2File(source: IsmrmrdSource): Promise<boolean> {
     const { file, close } = await openHdf5(source)
     try {
@@ -142,7 +182,11 @@ export abstract class Dataclass {
     }
   }
 
-  /** The fields as `[name, value]` pairs. */
+  /**
+   * Names and values of the fields.
+   *
+   * @returns One `[name, value]` pair per own enumerable property.
+   */
   items(): [string, unknown][] {
     return Object.entries(this)
   }
@@ -153,14 +197,20 @@ export abstract class Dataclass {
   }
 
   /**
-   * A new container with `fn` applied to all fields.
+   * Apply a function to all fields. Returns a new container.
    *
-   * With `recurse`, `fn` is applied to the fields of nested containers instead of to the containers.
+   * A value that is the field of several containers is passed to the function once and the result is shared.
+   *
+   * @param fn - Function applied to each field; its result is the field of the new container.
+   * @param options.recurse - If `true` (default), the function is applied to the fields of nested containers
+   *   instead of to the containers.
+   * @returns The new container.
    */
   apply(fn: (value: unknown, name: string) => unknown, options: { recurse?: boolean } = {}): this {
     return this.applyMemo(fn, options.recurse ?? true, new Map())
   }
 
+  /** `apply` with the map of the values that the function has already been applied to. */
   private applyMemo(fn: (value: unknown, name: string) => unknown, recurse: boolean, memo: Map<unknown, unknown>): this {
     const result = this.shallowCopy()
     for (const [name, data] of this.items()) {
@@ -175,12 +225,22 @@ export abstract class Dataclass {
     return result
   }
 
-  /** A new container with `fn` applied to all tensors, also those of nested containers. Other fields are kept. */
+  /**
+   * Apply a function to all tensors, also those of nested containers. Returns a new container.
+   *
+   * @param fn - Function applied to each tensor field.
+   * @returns The new container. Fields that are not tensors are kept.
+   */
   applyTensors(fn: (value: Tensor, name: string) => Tensor): this {
     return this.apply((value, name) => (value instanceof Tensor ? fn(value, name) : value))
   }
 
-  /** All tensors of the container and of nested containers. */
+  /**
+   * All tensors of the container and of nested containers.
+   *
+   * @returns The tensors in the order of the fields. Tensors inside of other objects, e.g. rotations, are not
+   *   included.
+   */
   tensors(): Tensor[] {
     return this.items().flatMap(([, value]) => {
       if (value instanceof Tensor) return [value]
@@ -189,12 +249,21 @@ export abstract class Dataclass {
     })
   }
 
-  /** A copy of the container and its nested containers and lists. Tensors are immutable and shared. */
+  /**
+   * Copy the container.
+   *
+   * @returns A copy of the container, its nested containers and its lists. Tensors are immutable and shared with
+   *   the original, as are other objects.
+   */
   clone(): this {
     return this.apply((value) => (Array.isArray(value) ? [...value] : value))
   }
 
-  /** The same values, cut off from the autograd graph. */
+  /**
+   * Detach the data from the autograd graph.
+   *
+   * @returns A new container with all tensors detached.
+   */
   detach(): this {
     return this.applyTensors((value) => value.detach())
   }
@@ -202,9 +271,11 @@ export abstract class Dataclass {
   /**
    * Reduce dimensions of all fields along which the values repeat to singletons. Reads values back.
    *
-   * Values that differ by at most `tol` count as equal; complex tensors are always compared exactly.
-   * Only the dimensions `dims` are considered, by default all. With `recurse` the fields of nested containers
-   * are reduced as well. Returns a new container.
+   * @param tol - Values that differ by at most this count as equal. Complex tensors are always compared exactly,
+   *   as they are measured data of arbitrary scale.
+   * @param dims - Dimensions that are considered, by default all.
+   * @param recurse - Whether the fields of nested containers are reduced as well.
+   * @returns A new container.
    */
   async reduceRepeats(tol = 1e-6, dims?: readonly number[], recurse = true): Promise<this> {
     const result = this.shallowCopy()
@@ -220,7 +291,13 @@ export abstract class Dataclass {
     return result
   }
 
-  /** The smallest shape all fields can be broadcast to. No field needs to have this shape. */
+  /**
+   * The broadcasted shape of all fields with a shape.
+   *
+   * Each field is broadcastable to this shape; no field needs to have it.
+   *
+   * @throws InconsistentShapeError if the shapes cannot be broadcast.
+   */
   get shape(): number[] {
     const shapes = this.items().flatMap(([, data]) => (hasShape(data) ? [data.shape] : []))
     try {
@@ -230,10 +307,12 @@ export abstract class Dataclass {
     }
   }
 
+  /** Number of dimensions of the broadcasted shape of all fields. */
   get ndim(): number {
     return this.shape.length
   }
 
+  /** Class name, broadcasted shape and one line per field that is set. */
   toString(): string {
     let shape = 'with inconsistent shape'
     try {
@@ -247,7 +326,7 @@ export abstract class Dataclass {
     return [`${this.constructor.name} ${shape}.`, ...fields].join('\n')
   }
 
-  /** The class name with the shape. */
+  /** The class name with the shape, e.g. `KData<1, 8, 1, 256, 256>`. */
   shortString(): string {
     const shape = this.shape
     return shape.length ? `${this.constructor.name}<${shape.join(', ')}>` : this.constructor.name
@@ -256,13 +335,23 @@ export abstract class Dataclass {
   /**
    * Index all fields consistently, see `Indexer` for the rules.
    *
-   * `data.index(0, null, [0, 4])` is `data[0, :, 0:4]` in Python. Indexing never removes dimensions.
+   * The index refers to the broadcasted shape of the container. `data.index(0, null, [0, 4])` is `data[0, :, 0:4]`
+   * in Python. Indexing never removes dimensions: an integer keeps a singleton.
+   *
+   * @param index - One entry per dimension: an integer, `null` for all elements, a slice `[start, stop, step]`,
+   *   `'...'`, `'new'` for a new dimension, integer positions as `Int32Array` or int32 tensor, or a boolean mask.
+   * @returns The indexed container.
    */
   index(...index: IndexerSpec[]): this {
     return this.indexWith(new Indexer(this.shape, index))
   }
 
-  /** Index all fields with an existing indexer. */
+  /**
+   * Index all fields with an existing indexer.
+   *
+   * @param indexer - Indexer created for the broadcasted shape of this container.
+   * @returns The indexed container.
+   */
   indexWith(indexer: Indexer): this {
     const memo = new Map<unknown, unknown>()
     const applyIndex = (data: unknown): unknown => {
@@ -275,9 +364,20 @@ export abstract class Dataclass {
   }
 
   /**
-   * Rearrange the dimensions of all fields with an einops pattern, e.g. `'... k2 k1 k0 -> (... k2 k1) k0'`.
+   * Rearrange the dimensions of all fields with an einops pattern.
    *
-   * The pattern describes the broadcast shape of the container. `sizes` gives sizes of axes that are split.
+   * Similar to `einops.rearrange`. The pattern describes the broadcasted shape of the container.
+   *
+   * ```ts
+   * // split the phase encode lines into 8 cardiac phases
+   * data.rearrange('batch coils k2 (phase k1) k0 -> batch phase coils k2 k1 k0', { phase: 8 })
+   * // split the k-space samples into 64 k1 and 64 k2 lines
+   * data.rearrange('... 1 1 (k2 k1 k0) -> ... k2 k1 k0', { k2: 64, k1: 64, k0: 128 })
+   * ```
+   *
+   * @param pattern - Pattern of the rearrangement, see `einops.rearrange`.
+   * @param sizes - Lengths of axes that the pattern does not determine, by name.
+   * @returns The rearranged container.
    */
   rearrange(pattern: string, sizes: Record<string, number> = {}): this {
     const memo = new Map<unknown, unknown>()
@@ -291,7 +391,13 @@ export abstract class Dataclass {
     return this.applyMemo(applyRearrange, false, memo)
   }
 
-  /** Remove singleton dimensions of the container, all of them or those in `dims`. */
+  /**
+   * Remove singleton dimensions.
+   *
+   * @param dims - Dimensions to remove, which have to be singletons of the broadcasted shape. By default all
+   *   singleton dimensions.
+   * @returns The squeezed container; the container itself if nothing is removed.
+   */
   squeeze(dims?: number | readonly number[]): this {
     const shape = this.shape
     const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeIndices(shape.length, dims)
@@ -300,7 +406,14 @@ export abstract class Dataclass {
     return this.rearrange(`${input.join(' ')} -> ${input.filter((axis) => axis !== '1').join(' ')}`)
   }
 
-  /** Insert `n` singleton dimensions at `dim`. */
+  /**
+   * Insert singleton dimensions.
+   *
+   * @param dim - Dimension at which the singleton dimensions are inserted.
+   * @param n - Number of singleton dimensions to insert.
+   * @returns The container with the new dimensions.
+   * @throws If `n` is negative.
+   */
   unsqueeze(dim: number, n = 1): this {
     if (n < 0) throw new Error('n must be non-negative')
     if (n === 0) return this
@@ -309,7 +422,13 @@ export abstract class Dataclass {
     return this.rearrange(`${axes.join(' ')} -> ${axes.toSpliced(d, 0, ...new Array<string>(n).fill('1')).join(' ')}`)
   }
 
-  /** Swap two dimensions. */
+  /**
+   * Swap two dimensions.
+   *
+   * @param dim0 - First dimension to swap.
+   * @param dim1 - Second dimension to swap.
+   * @returns The container with the dimensions swapped.
+   */
   swapdims(dim0: number, dim1: number): this {
     const axes = this.shape.map((_, d) => `dim${d}`)
     const swapped = [...axes]
@@ -318,10 +437,22 @@ export abstract class Dataclass {
   }
 
   /**
-   * Split along `dim` into blocks of `size` elements.
+   * Split into full windows along a dimension.
    *
-   * Consecutive blocks share `overlap` elements; a negative overlap leaves gaps. Within a block, elements are
-   * `dilation` apart.
+   * Incomplete trailing windows are omitted. Each window contains `size` elements and spans
+   * `(size - 1) * dilation + 1` input positions. If the dimension has 6 elements:
+   * - size 2, overlap 0, dilation 1 gives the elements (0, 1), (2, 3) and (4, 5),
+   * - size 2, overlap 1, dilation 1 gives (0, 1), (1, 2), (2, 3), (3, 4) and (4, 5),
+   * - size 2, overlap 0, dilation 2 gives (0, 2) and (3, 5),
+   * - size 2, overlap -1, dilation 1 gives (0, 1) and (3, 4).
+   *
+   * @param dim - Dimension to split along.
+   * @param size - Number of elements in each split.
+   * @param overlap - Number of input positions by which the spans of consecutive windows overlap. Has to be smaller
+   *   than `size`. The stride is `(size - 1) * dilation + 1 - overlap`. A negative overlap leaves gaps.
+   * @param dilation - Spacing between the elements of a split.
+   * @returns The splits.
+   * @throws If `size` or `dilation` is below 1, or `overlap` is not smaller than `size`.
    */
   split(dim: number, size = 1, overlap = 0, dilation = 1): this[] {
     const shape = this.shape
@@ -338,10 +469,17 @@ export abstract class Dataclass {
   }
 
   /**
-   * Concatenate with other containers along `dim`.
+   * Concatenate other instances to this instance.
    *
-   * All dimensions but `dim` are broadcast. Lists are joined. Dimensions along which the values of a field repeat
-   * are singletons in the result, which reads values back.
+   * Tensor fields are broadcast against each other in all dimensions but `dim` and concatenated along `dim`.
+   * Nested containers use the broadcasted shapes of their parents for all their fields. Other objects that can be
+   * concatenated and expanded, e.g. `Rotation`, use the extent of the parent along `dim` and keep shared singleton
+   * dimensions elsewhere. Lists are joined. Other fields are taken from this instance. Dimensions along which the
+   * values of a field repeat are singletons in the result, which reads values back.
+   *
+   * @param others - Other instances to concatenate.
+   * @param dim - Dimension to concatenate along.
+   * @returns The concatenated container.
    */
   concatenate(others: this[], dim: number): Promise<this> {
     const objects = [this, ...others]
@@ -379,7 +517,12 @@ export abstract class Dataclass {
     return concatenateFields(objects).reduceRepeats()
   }
 
-  /** Stack with other containers along a new first dimension. */
+  /**
+   * Stack with other instances along a new first dimension.
+   *
+   * @param others - Other instances to stack.
+   * @returns The stacked container, with this instance first.
+   */
   stack(others: this[]): Promise<this> {
     return this.index('new').concatenate(
       others.map((o) => o.index('new')),
@@ -388,9 +531,11 @@ export abstract class Dataclass {
   }
 
   /**
-   * Whether `other` is a container of the same class with equal fields.
+   * Compare with another container. Reads values back.
    *
-   * Tensors are compared after broadcasting. Reads values back.
+   * @param other - Value to compare with.
+   * @returns Whether `other` is a container of the same class with equal fields. Tensors are compared after
+   *   broadcasting; tensors whose shapes do not broadcast differ. Plain objects are not compared.
    */
   async equals(other: unknown): Promise<boolean> {
     if (!(other instanceof Dataclass) || other.constructor !== this.constructor) return false
@@ -423,8 +568,10 @@ export abstract class Dataclass {
   }
 }
 
+/** Whether `value` has a method `concatenate`. */
 const hasConcatenate = (value: unknown): value is { concatenate(others: unknown[], dim: number): unknown } =>
   typeof value === 'object' && value !== null && 'concatenate' in value
 
+/** Whether `value` has a method `equals`. */
 const hasEquals = (value: unknown): value is { equals(other: unknown): Promise<boolean> } =>
   typeof value === 'object' && value !== null && 'equals' in value

@@ -18,18 +18,35 @@ import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import { csmWalsh } from './Reconstruction.ts'
 import type { CsmCalculation, DcfMethod } from './Reconstruction.ts'
 
+/** Operator that maps the coefficients, centers and widths of the blobs to an image or to k-space. */
 type GaussianOp = Operator<[Tensor, Tensor, Tensor]>
+/**
+ * Parameters of the blobs: integrated complex coefficients `(*other, coils, blobs)`, and centers relative to the
+ * central pixel and standard deviations, both in pixels with shape `(*other, ndim, blobs)`.
+ */
 type Parameters = [coefficients: Tensor, centers: Tensor, sigma: Tensor]
 
+/**
+ * Options of `GaussianSplatReconstruction.create`.
+ *
+ * Of the inherited options, `csm` differs: a function estimates the sensitivities from the fitted coil images for
+ * the final combination (default: Walsh's method), `null` returns the coil images, and explicit maps or a
+ * `SensitivityOp` enter the forward model, so that a single image is fitted. `dcf` is only used for the
+ * initialization.
+ */
 export interface GaussianSplatReconstructionOptions extends DirectReconstructionOptions {
   /**
    * Evaluate `GaussianSplatKSpaceOp` on a separable trajectory and render the fitted spectrum on the full
    * encoding grid with an inverse FFT. Otherwise the blobs are rendered with `GaussianSplatOp` before encoding.
+   * Cannot be combined with a custom Fourier operator or explicit sensitivity maps. Default `false`.
    */
   analytic?: boolean
-  /** Number of blobs per image or volume. Default 512. */
+  /**
+   * Number of blobs per image or volume, at most the number of voxels. The centers are sampled without
+   * replacement from the smoothed adjoint magnitude and its gradient. Default 512.
+   */
   nGaussians?: number
-  /** Seed for the sampling of the centers. By default random. */
+  /** Seed for a reproducible sampling of the centers. By default random. */
   seed?: number
   /** Number of Adam steps per reconstruction. Default 500. */
   maxIterations?: number
@@ -55,17 +72,35 @@ function gradient(x: Tensor, dim: number): Tensor {
  * combine them to one image. With `csm: null` the coil images are returned. Explicit maps or a `SensitivityOp`
  * enter the forward model, so that a single image is fitted. The density compensation is only used for the
  * initialization.
+ *
+ * Adam minimizes the sum of the squared magnitudes of the difference between the k-space of the blobs and the
+ * data for `maxIterations` steps, with the data scaled by the root mean square of the initial image.
+ *
+ * Instances are made with `await GaussianSplatReconstruction.create(options)`.
  */
 export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSplatReconstructionOptions> {
+  /** The default density compensation is Pipe's method. */
   override dcfMethod: DcfMethod = 'pipe'
+  /** Calculation of the maps that combine the fitted coil images, or `null` if they are not combined. */
   csmEstimator: CsmCalculation | null
+  /** Whether the blobs are evaluated analytically in k-space, see the options. */
   analytic: boolean
+  /** Number of blobs per image or volume. */
   nGaussians: number
+  /** Seed for the sampling of the centers; random if `undefined`. */
   seed?: number
+  /** Number of Adam steps per reconstruction. */
   maxIterations: number
+  /** Adam step size. */
   learningRate: number
+  /** Called with the current image before coil combination and the iteration number. */
   callback?: OptimizerCallback
 
+  /**
+   * Use `create`, which also sets up the operators.
+   *
+   * @throws If `analytic` is combined with a custom Fourier operator or explicit maps, or `nGaussians` is below 1.
+   */
   protected constructor(options: GaussianSplatReconstructionOptions) {
     super(options)
     const { csm, fourierOp, analytic = false, nGaussians = 512, seed, maxIterations = 500, learningRate = 0.03, callback } = options
@@ -84,6 +119,7 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
     this.callback = callback
   }
 
+  /** Set up the operators; only explicit maps become the sensitivity operator of the forward model. */
   protected override setup(options: GaussianSplatReconstructionOptions): Promise<void> {
     const maps = options.csm instanceof CsmData || options.csm instanceof SensitivityOp
     return super.setup({ ...options, csm: maps ? options.csm : null })
@@ -143,10 +179,12 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
   }
 
   /**
-   * Fit a Gaussian mixture to the acquired k-space `kdata`.
+   * Fit a Gaussian mixture to a scan.
    *
-   * Returns integrated coefficients in the units of the data, and centers and standard deviations in pixels, as
-   * taken by `GaussianSplatOp` and `GaussianSplatKSpaceOp`.
+   * @param kdata - Acquired complex k-space.
+   * @returns Integrated coefficients in the units of the data, and centers and standard deviations in pixels, as
+   *   taken by `GaussianSplatOp` and `GaussianSplatKSpaceOp`.
+   * @throws If `nGaussians` exceeds the number of voxels.
    */
   async fit(kdata: KData): Promise<Parameters> {
     return this.fitWith(kdata, await this.imageOp(kdata))
@@ -201,7 +239,13 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
     })
   }
 
-  /** Fit fresh Gaussian parameters to `kdata` and return the image in the units of the data. */
+  /**
+   * Fit fresh Gaussian parameters and return the image in the units of the data.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The rendered image, coil-combined if there is a calculation of sensitivity maps and more than one
+   *   coil.
+   */
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       const render = own(await this.imageOp(kdata))

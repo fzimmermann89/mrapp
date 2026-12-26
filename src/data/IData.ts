@@ -7,37 +7,66 @@ import type { SpatialDimension } from './SpatialDimension.ts'
 import { encodeDicom, generateUid } from './dicom.ts'
 import type { Dataset } from './dicom.ts'
 
+/** Options of `IData.toDicom` and `IData.toDicomFolder`. */
 export interface DicomOptions {
-  /** Saved as series description and protocol name. */
+  /** Saved as series description and protocol name in the DICOM files. */
   seriesDescription?: string
-  /** The image position is given relative to this table position, so that it is consistent between scans even if the patient table has moved. */
+  /**
+   * If given, the image position is calculated relative to this table position [m]. This ensures that the image
+   * position is consistent across different scans even if the patient table has moved.
+   */
   referencePatientTablePosition?: SpatialDimension<Tensor>
-  /** Slope of the linear scaling. The data is saved as `(data - intercept) / slope`. */
+  /** Slope of the linear scaling of the data. The data are saved as `(data - intercept) / slope`. Default 1. */
   rescaleSlope?: number
-  /** Intercept of the linear scaling. */
+  /** Intercept of the linear scaling of the data. Default 0. */
   rescaleIntercept?: number
-  /** Normalize the data of each file to the range of the stored values before the scaling, default `true`. */
+  /**
+   * Scale the data to the range of the stored 16 bit values before the scaling is applied. The largest magnitude of
+   * all files becomes 65535, which keeps the contrast between the files. Default `true`.
+   */
   normalizeData?: boolean
 }
 
-/** MR image data. */
+/**
+ * MR image data.
+ *
+ * Images can be created from a tensor and the header of the k-space data they were reconstructed from, loaded
+ * from MR2 files and written to DICOM files. Reading of DICOM, NIFTI and BART files is not available.
+ */
 export class IData extends Dataclass {
-  /** Image data with shape `(*other, coils, z, y, x)`. */
+  /** Image data with shape `(*other, coils, z, y, x)`, usually complex, in arbitrary units. */
   data: Tensor
+  /** Header of the image data, with one entry per image or volume. */
   header: IHeader
 
+  /**
+   * @param data - Image data, shape `(*other, coils, z, y, x)`.
+   * @param header - Header of the image data.
+   */
   constructor(data: Tensor, header: IHeader) {
     super()
     this.data = data
     this.header = header
   }
 
-  /** Root-sum-of-squares over the coils, shape `(*other, z, y, x)` or `(*other, 1, z, y, x)` with `keepdim`. */
+  /**
+   * Root-sum-of-squares of the image data over the coils.
+   *
+   * @param keepdim - If `true`, the coil dimension is kept as a singleton. If `false` (default), it is removed.
+   * @returns Real image of shape `(*other, 1, z, y, x)` if `keepdim` is `true`, otherwise `(*other, z, y, x)`.
+   */
   rss(keepdim = false): Tensor {
     return this.data.abs().square().sum(-4, keepdim).sqrt()
   }
 
-  /** Create from image data and the header of the k-space data it was reconstructed from. Reads values back. */
+  /**
+   * Create image data from a tensor and the header of k-space data. Reads values back.
+   *
+   * @param data - Image data with dimensions (broadcastable to) `(*other, coils, z, y, x)`.
+   * @param header - Header of the k-space data, which holds the meta data needed for the image header.
+   * @returns The image data, with a header as created by `IHeader.fromKHeader`.
+   * @throws If a value of the header differs between the readouts of one image.
+   */
   static async fromTensorAndKHeader(data: Tensor, header: KHeader): Promise<IData> {
     return new this(data, await IHeader.fromKHeader(header))
   }
@@ -49,6 +78,15 @@ export class IData extends Dataclass {
    * other dimension, e.g. cardiac phases: the frames are the last dimension before `y` and `x` that is not a
    * singleton. There is one file for each index of the dimensions before, in C order. Python names them
    * `im_mr2_<index>.dcm`.
+   *
+   * The magnitude is stored as unsigned 16 bit integers; values outside of their range are clipped with a
+   * warning. Position and orientation of each frame, echo time, inversion time, flip angle and repetition time
+   * are taken from the header and converted to mm, ms and degree. If a time or the flip angle is a list with
+   * several values, the smallest is used with a warning. Patient name and ID are `Unknown`.
+   *
+   * @param options - See {@link DicomOptions}.
+   * @returns The content of the files.
+   * @throws If the header varies along the last two dimensions.
    */
   toDicom(options: DicomOptions = {}): Promise<Uint8Array[]> {
     const { seriesDescription, referencePatientTablePosition, rescaleSlope = 1, rescaleIntercept = 0, normalizeData = true } = options
@@ -158,7 +196,15 @@ export class IData extends Dataclass {
     })
   }
 
-  /** Write the image data to DICOM files `im_mr2_<index>.dcm` in a new folder, see `toDicom`. Needs Node. */
+  /**
+   * Write the image data to DICOM files in a folder. Needs Node.
+   *
+   * The data are always saved as multi-frame DICOM files `im_mr2_<index>.dcm`, see `toDicom`.
+   *
+   * @param foldername - Path of the folder for the DICOM files, which must not exist.
+   * @param options - See {@link DicomOptions}.
+   * @throws If the folder exists.
+   */
   async toDicomFolder(foldername: string, options: DicomOptions = {}): Promise<void> {
     const { mkdir, writeFile } = await import('node:fs/promises')
     const files = await this.toDicom(options)
@@ -166,6 +212,7 @@ export class IData extends Dataclass {
     await Promise.all(files.map((file, index) => writeFile(`${foldername}/im_mr2_${index}.dcm`, file)))
   }
 
+  /** Class name and shape, the data tensor and the header. */
   override toString(): string {
     return [super.toString().split('\n')[0], `  data: ${this.data}`, `  header: ${this.header.toString().split('\n').join('\n   ')}`].join('\n')
   }

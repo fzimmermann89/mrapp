@@ -5,29 +5,42 @@ import type { Tensor } from '../../tensor/index.ts'
 import { affineRegistration } from './affineRegistration.ts'
 import { splineRegistration } from './splineRegistration.ts'
 
+/** Options of {@link registerImages}. The spline options hold one entry per level of the pyramid. */
 export interface RegisterImagesOptions {
-  /** Downsampling factors of the levels of the spline pyramid. */
+  /** Downsampling factors of the levels of the spline pyramid. Default `[8, 4, 2]`. */
   splineDownsamplingFactors?: readonly number[]
-  /** Window sizes of the NCC similarity measure in the spline pyramid. */
+  /** Window sizes of the NCC similarity measure in the spline pyramid. Default `[21, 15, 11]`. */
   splineWindowSizes?: readonly number[]
-  /** Spacings of the control points in the spline pyramid. */
+  /** Spacings of the control points in the spline pyramid, in voxels of the full resolution. Default 24, 16, 12. */
   splineControlPointSpacings?: readonly SpatialDimension[]
-  /** Weights of the regularization of the displacement in the spline pyramid. */
+  /** Weights of the L2 regularization of the displacement in the spline pyramid. Default `[0.2, 0.1, 0.05]`. */
   splineRegularizationWeights?: readonly number[]
-  /** Weight or mask. Without it no weighting is applied. */
+  /** Weight or mask of the similarity measure. Without it no weighting is applied. */
   weight?: Tensor
+  /** Downsampling factor of the affine registration. Default 4. */
   affineDownsamplingFactor?: number
+  /** Window size of the NCC similarity measure in the affine registration. Default 11. */
   affineWindowSize?: number
+  /** Maximum number of iterations of the LBFGS optimizer of the affine registration. Default 20. */
   affineMaxIterations?: number
+  /** Weight of the L2 regularization of the affine matrix. Default 1e-4. */
   affineRegularizationWeight?: number
+  /** Maximum number of iterations of the LBFGS optimizer of each level of the spline pyramid. Default 40. */
   splineMaxIterations?: number
 }
 
 /**
  * Run an affine registration followed by a pyramid of B-spline registrations.
  *
- * `fixed` and `moving` have the shape `(*batch, channels, z, y, x)`. Returns one operator that moves `moving` onto
- * `fixed`.
+ * Each level registers the image that the operator of the level before has moved, see
+ * {@link affineRegistration} and {@link splineRegistration}. The sampling grids of all levels are composed to a
+ * single operator.
+ *
+ * @param fixed - Fixed image, shape `(*batch, channels, z, y, x)`.
+ * @param moving - Moving image of the same shape.
+ * @param options - See {@link RegisterImagesOptions}.
+ * @returns One operator that resamples `moving` to align it to `fixed`.
+ * @throws If the spline options differ in length or the images are invalid.
  */
 export async function registerImages(fixed: Tensor, moving: Tensor, options: RegisterImagesOptions = {}): Promise<GridSamplingOp> {
   const {

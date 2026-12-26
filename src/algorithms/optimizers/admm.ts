@@ -10,29 +10,36 @@ import { cg } from './cg.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
 /**
- * Replacement of the proximal step of `admmL2`: maps the split tensors to tensors of the same count, shapes and
- * dtypes. `sigma` is the inverse penalty `tau`. It may return a promise, as a network does.
+ * Replacement of the proximal step of {@link admmL2}, e.g. a denoiser.
+ *
+ * It is called with `A x + u` and `tau` in place of `prox_{tau g}` and has to return tensors of the same count,
+ * shapes and dtypes. `sigma` is the inverse penalty `tau`. It may return a promise, as a network does.
  */
 export type ADMMSplitUpdate = (values: Tensor[], sigma: number | Tensor) => Tensor[] | Promise<Tensor[]>
 
+/** Status that {@link admmLinear} passes to its callback. */
 export interface ADMMLinearStatus extends OptimizerStatus {
-  /** The objective `f(x) + g(A x)`. */
+  /** Evaluates the objective `f(x) + g(A x)` at the given primal variables. */
   objective: (...x: Tensor[]) => Tensor
+  /** ADMM penalty parameter used for the z-update. */
   tau: number | Tensor
+  /** Proximal/linearization parameter used for the x-update. */
   mu: number | Tensor
-  /** Auxiliary split variables. */
+  /** Current auxiliary split variables, one per row of `A`. */
   z: Tensor[]
-  /** Scaled dual variables. */
+  /** Current scaled dual variables, one per row of `A`. */
   u: Tensor[]
 }
 
+/** Status that {@link admmL2} passes to its callback. */
 export interface ADMML2Status extends OptimizerStatus {
-  /** The objective `1/2 ||Op x - b||^2 + g(A x)`, only if `g` is a functional. */
+  /** Evaluates the objective `1/2 ||Op x - b||^2 + g(A x)` at the given primal variables. Only if `g` is a functional. */
   objective?: (...x: Tensor[]) => Tensor
+  /** ADMM penalty parameter; a tensor with a single element is passed as a scalar. */
   tau: number | Tensor
-  /** Auxiliary split variables. */
+  /** Current auxiliary split variables, one per row of `A`. */
   z: Tensor[]
-  /** Scaled dual variables. */
+  /** Current scaled dual variables, one per row of `A`. */
   u: Tensor[]
   /** Split residual `A x - z`. */
   primalResidual: Tensor[]
@@ -42,48 +49,69 @@ export interface ADMML2Status extends OptimizerStatus {
   dataFidelity: () => Tensor
 }
 
+/** Options of {@link admmLinear}. */
 export interface ADMMLinearOptions {
-  /** Positive penalty parameter of the z-update. */
+  /** Positive ADMM penalty parameter for the z-update. */
   tau: number | Tensor
-  /** Positive step of the linearised x-update. `mu / tau` has to be small compared to `1 / ||A||^2`. */
+  /**
+   * Positive linearization/proximal parameter for the x-update. For convergence `mu / tau` has to be sufficiently
+   * small relative to `1 / ||A||_2^2`, which is not checked.
+   */
   mu: number | Tensor
+  /** Maximum number of iterations. Default 128. */
   maxIterations?: number
-  /** Tolerance of the relative change of `x`. Zero disables the check. */
+  /**
+   * Relative stopping tolerance on the primal update, `||x_{k+1} - x_k||_2 < tolerance ||x_{k+1}||_2`, checked from
+   * the second iteration on. Default 0, which disables the check.
+   */
   tolerance?: number
-  /** Initial split variables, by default `A x_0`. */
+  /** Initial split variables, by default `z_0 = A x_0`. */
   initialZ?: Tensor | Tensor[]
-  /** Initial scaled dual variables, by default zero. */
+  /** Initial scaled dual variables, by default zero with the shapes of `z`. */
   initialU?: Tensor | Tensor[]
+  /** Called after each iteration. If it returns `false`, the iterations stop. */
   callback?: OptimizerCallback<ADMMLinearStatus>
 }
 
+/** Options of {@link admmL2}. */
 export interface ADMML2Options {
-  /** Positive inverse penalty `1 / rho`. A scalar for a split update function or for the residual criterion. */
+  /**
+   * Positive ADMM penalty parameter, the inverse `1 / rho` of the augmented Lagrangian parameter. A tensor gives
+   * one value per element of the split variables and has to broadcast to them; it has to be a scalar if `g` is a
+   * function and to hold a single value for the residual stopping criterion.
+   */
   tau: number | Tensor
+  /** Maximum number of ADMM iterations. Default 128. */
   maxIterations?: number
-  /** Relative tolerance of the stopping criterion. Zero disables the check. */
+  /** Relative tolerance of the stopping criterion. Default 0, which disables the check. */
   tolerance?: number
   /**
    * `'solution'` stops if `||x_new - x|| < tolerance ||x_new||`. `'residual'` stops if both
    * `||A x - z|| <= tolerance max(||A x||, ||z||)` and `||A^H (z - z_previous) / tau|| <= tolerance ||A^H u / tau||`.
    */
   stoppingCriterion?: 'solution' | 'residual'
-  /** Initial split variables, by default `A x_0`. */
+  /** Initial split variables, by default `z_0 = A x_0`. */
   initialZ?: Tensor | Tensor[]
-  /** Initial scaled dual variables, by default zero. */
+  /** Initial scaled dual variables, by default zero with the shapes of `z`. */
   initialU?: Tensor | Tensor[]
+  /** Maximum number of CG iterations inside each x-update. Default 128. */
   cgMaxIterations?: number
-  /** Absolute tolerance of the residual of the conjugate gradient iterations of each x-update. */
+  /** Tolerance of the L2 norm of the residual used by CG in each x-update. Default 1e-6. */
   cgTolerance?: number
+  /** Called after each iteration. If it returns `false`, the iterations stop. */
   callback?: OptimizerCallback<ADMML2Status>
 }
 
 type Functional = ProximableFunctionalSeparableSum | ProximableFunctional
 
+/** Squared L2 norm of a list of tensors. */
 const normSquared = (values: Tensor[]): Tensor => dot(values, values).real()
+/** `f` as a separable sum. */
 const separableSum = (f: Functional): ProximableFunctionalSeparableSum => (f instanceof ProximableFunctionalSeparableSum ? f : new ProximableFunctionalSeparableSum(f))
+/** `op` as an operator matrix; a single operator becomes a 1 x 1 matrix. */
 const matrix = (op: LinearOperator | LinearOperatorMatrix): LinearOperatorMatrix => (op instanceof LinearOperator ? LinearOperatorMatrix.fromDiagonal(op) : op)
 
+/** `value` as a list of `length` detached tensors; throws with `name` in the message if the count differs. */
 function toTuple(length: number, value: Output, name: string): Tensor[] {
   const values = outputs(value).map((x) => x.detach())
   if (values.length !== length) throw new Error(`${name} must hold ${length} tensors`)
@@ -102,12 +130,35 @@ const smallChange = (old: Tensor[], current: Tensor[], tolerance: number): Tenso
   normSquared(old.map((x, k) => x.sub(current[k]))).lt(normSquared(current).mul(tolerance ** 2))
 
 /**
- * Linearised ADMM for `min_x f(x) + g(A x)` with proximable `f` and `g`.
+ * Linearized ADMM for `min_x f(x) + g(A x)`.
  *
- * `operator` is the linear operator `A` or a matrix of operators; `null` is the identity. `f` has one functional
- * per column and `g` one per row. The iteration is
- * `x = prox_{mu f}(x - mu A^H ((A x - z + u) / tau))`, `z = prox_{tau g}(A x + u)`, `u = u + A x - z`. The result is
- * a tensor for an initial tensor and a list for a list.
+ * Solves convex composite problems in which `f` and `g` are proximable and `A` is linear. Single variables as well
+ * as block variables are supported, by lists of tensors and matrices of linear operators: `f` has one functional
+ * per column of `A` and `g` one per row.
+ *
+ * The algorithm applies the updates
+ *
+ * ```text
+ * x_{k+1} = prox_{mu f}(x_k - mu / tau A^H (A x_k - z_k + u_k))
+ * z_{k+1} = prox_{tau g}(A x_{k+1} + u_k)
+ * u_{k+1} = u_k + A x_{k+1} - z_{k+1}
+ * ```
+ *
+ * with the scaled dual variable `u`. For convergence, `mu / tau` has to be sufficiently small relative to the
+ * squared operator norm of `A`. This is not checked.
+ *
+ * The iteration stops after `maxIterations` iterations, if the callback returns `false`, or, for a positive
+ * `tolerance`, once the relative change of `x` is below it.
+ *
+ * @param f - Proximable functional `f`: a single functional or a separable sum.
+ * @param g - Proximable functional `g`: a single functional or a separable sum.
+ * @param operator - Linear operator `A` or a matrix of linear operators. `null` is the identity, for which `f` and
+ *   `g` need the same number of functionals.
+ * @param initialValues - Initial primal variables: a tensor, or a list with one tensor per column of `A`.
+ * @param options - See {@link ADMMLinearOptions}.
+ * @returns The final primal variables: a tensor if `initialValues` is a tensor and a list if it is a list.
+ * @throws If `tau` or `mu` is not real, finite and positive, or if the numbers of functionals or of initial
+ *   variables do not match the rows and columns of the operator.
  */
 export async function admmLinear<T extends Output>(
   f: Functional,
@@ -158,16 +209,37 @@ export async function admmLinear<T extends Output>(
 }
 
 /**
- * ADMM for `min_x 1/2 ||Op x - b||^2 + g(A x)`.
+ * ADMM for `min_x 1/2 ||Op x - b||_2^2 + g(A x)`.
  *
- * With the split `z = A x` the iteration is
- * `x = argmin_x 1/2 ||Op x - b||^2 + 1/(2 tau) ||A x - z + u||^2`, `z = prox_{tau g}(A x + u)`, `u = u + A x - z`.
- * The x-update solves `(Op^H Op + A^H (A / tau)) x = Op^H b + A^H ((z - u) / tau)` with `cg`.
+ * Targets inverse problems with a quadratic data fidelity and a proximable regularization in transformed
+ * coordinates. Introducing `z = A x`, ADMM uses
  *
- * `g` is a functional, a separable sum with one functional per row of `a`, or a function that replaces the
- * proximal step, e.g. a denoiser. `op` and `a` are linear operators or matrices of operators with the same number
- * of columns, and `b` holds one tensor per row of `op`. The result is a tensor for an initial tensor and a list for
- * a list.
+ * ```text
+ * x_{k+1} = argmin_x 1/2 ||Op x - b||_2^2 + 1 / (2 tau) ||A x - z_k + u_k||_2^2
+ * z_{k+1} = prox_{tau g}(A x_{k+1} + u_k)
+ * u_{k+1} = u_k + A x_{k+1} - z_{k+1}
+ * ```
+ *
+ * The x-update is solved with {@link cg}, started from `x_k`, on the normal equations
+ * `(Op^H Op + A^H A / tau) x = Op^H b + A^H (z - u) / tau`.
+ *
+ * `g` can also be a function that replaces the proximal step, e.g. a denoiser (plug-and-play ADMM); there is then
+ * no objective.
+ *
+ * The iteration stops after `maxIterations` iterations, if the callback returns `false`, or, for a positive
+ * `tolerance`, once the `stoppingCriterion` is fulfilled.
+ *
+ * @param g - Proximable regularizer: a single functional, a separable sum with one functional per row of `a`, or a
+ *   function that replaces the proximal step.
+ * @param op - Forward operator `Op` of the data term: a linear operator or a matrix of linear operators.
+ * @param b - Data: a tensor, or a list with one tensor per row of `op`.
+ * @param a - Linear operator `A` used for the splitting in `g(A x)`, with as many columns as `op`.
+ * @param initialValues - Initial primal variables: a tensor, or a list with one tensor per column of `op`.
+ * @param options - See {@link ADMML2Options}.
+ * @returns The final primal variables: a tensor if `initialValues` is a tensor and a list if it is a list.
+ * @throws If `tau` is not real, finite and positive or has a shape that is not allowed, if the operators, the
+ *   functionals and the variables do not match in number, or if a split update function changes count, shape or
+ *   dtype of its input.
  */
 export async function admmL2<T extends Output>(
   g: Functional | ADMMSplitUpdate,

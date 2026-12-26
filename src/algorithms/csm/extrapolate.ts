@@ -4,10 +4,17 @@ import type { Tensor } from '../../tensor/index.ts'
 import { uniformFilter } from '../../utils/filters.ts'
 
 /**
- * Extrapolate coil sensitivity maps `(..., coils, z, y, x)` from high-signal regions by normalized convolution.
+ * Extrapolate coil sensitivity maps from high-signal regions by normalized convolution.
  *
- * `confidence` has shape `(..., z, y, x)`; voxels above 1e-3 of its maximum keep their values, the others are
- * filled by repeated averaging over `smoothingWidth` weighted with the confidence.
+ * The confidence is scaled to a maximum of one over each volume. Voxels with a confidence above 1e-3 keep their
+ * values. The others are filled by repeated uniform filtering of the maps weighted with the confidence, divided
+ * by the filtered confidence. The number of repetitions is the largest spatial size divided by the largest
+ * filter width, between 1 and 10. Voxels that are not reached, and non-finite values, are zero.
+ *
+ * @param csm - Coil sensitivity maps, shape `(..., coils, z, y, x)`.
+ * @param confidence - Confidence map, e.g. the root-sum-of-squares image, shape `(..., z, y, x)`.
+ * @param smoothingWidth - Width in voxels of the kernel of the normalized convolution along z, y and x.
+ * @returns Extrapolated coil sensitivity maps with the shape of `csm`. They are not normalized.
  */
 export function extrapolateCsm(csm: Tensor, confidence: Tensor, smoothingWidth: SpatialDimension<number>): Tensor {
   const eps = 1e-12

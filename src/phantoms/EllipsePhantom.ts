@@ -8,11 +8,20 @@ import { arange, broadcastShapes, item, polar, tidy, zeros } from '../tensor/ind
 import { besselJ1 } from './besselJ1.ts'
 import type { EllipseParameters } from './phantomElements.ts'
 
-/** Numerical phantom as the sum of different ellipses. */
+/**
+ * Numerical phantom as the sum of different ellipses.
+ *
+ * The phantom has an analytic k-space representation, so k-space data can be calculated for any trajectory
+ * without discretization errors.
+ */
 export class EllipsePhantom {
+  /** The ellipses of the phantom. */
   ellipses: EllipseParameters[]
 
-  /** Without `ellipses` the phantom has three ellipses with different parameters. */
+  /**
+   * @param ellipses - Ellipses defined by their center, radii and intensity. Default: three ellipses with
+   *   different parameters.
+   */
   constructor(ellipses?: readonly EllipseParameters[]) {
     this.ellipses = [
       { centerX: 0.2, centerY: 0.2, radiusX: 0.1, radiusY: 0.25, intensity: 1 },
@@ -31,6 +40,10 @@ export class EllipsePhantom {
    * The Fourier representation of ellipses is described analytically by Bessel functions, see Koay C, Sarlls J,
    * Oezarslan E (2007) Three-dimensional analytical magnetic resonance imaging phantom in the Fourier domain.
    * MRM 58(2) https://doi.org/10.1002/mrm.21292
+   *
+   * @param ky - k-space locations in ky (phase encoding direction).
+   * @param kx - k-space locations in kx (frequency encoding direction).
+   * @returns Complex k-space data of the broadcasted shape of `ky` and `kx`.
    */
   kspace(ky: Tensor, kx: Tensor): Tensor {
     const shape = broadcastShapes(kx.shape, ky.shape)
@@ -50,7 +63,11 @@ export class EllipsePhantom {
   /**
    * Image representation of the phantom with `imageDimensions` voxels.
    *
-   * This is a 2D simulation: the result has the shape `(1, 1, 1, imageDimensions.y, imageDimensions.x)`.
+   * This is a 2D simulation: the result has the shape `(1, 1, 1, imageDimensions.y, imageDimensions.x)`. A voxel
+   * has the sum of the intensities of the ellipses its center lies in.
+   *
+   * @param imageDimensions - Number of voxels in the image, of which `x` and `y` are used.
+   * @returns Complex image of shape `(1, 1, 1, imageDimensions.y, imageDimensions.x)`.
    */
   imageSpace(imageDimensions: SpatialDimension<number>): Tensor {
     const [ny, nx] = [imageDimensions.y, imageDimensions.x]
@@ -73,6 +90,12 @@ export class EllipsePhantom {
    *
    * Fields of view are 1 m in plane and 0.01 m through plane; encoding and recon matrix are `encodingMatrix`. The
    * data are scaled by the square root of the number of encoded points, as an orthonormal FFT of the image.
+   * Reads values back.
+   *
+   * @param trajectory - k-space locations, with `kz` zero.
+   * @param encodingMatrix - Encoding matrix, also used as reconstruction matrix.
+   * @returns Single coil k-space data with the shape of the trajectory.
+   * @throws If `kz` of the trajectory is not zero.
    */
   async kdata(trajectory: KTrajectory, encodingMatrix: SpatialDimension<number>): Promise<KData> {
     if (await item(() => trajectory.kz.ne(0).any())) throw new Error('Only 2D k-space data is supported')

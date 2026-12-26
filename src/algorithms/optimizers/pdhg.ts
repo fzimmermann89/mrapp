@@ -7,33 +7,48 @@ import { Generator, Tensor, step, tidy, tidyAsync, zeros } from '../../tensor/in
 import { dot } from '../../utils/dot.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
+/** Status that {@link pdhg} passes to its callback. */
 export interface PDHGStatus extends OptimizerStatus {
-  /** The objective `f(K x) + g(x)`. */
+  /** Evaluates the objective `f(K x) + g(x)` at the given primal variables. */
   objective: (...x: Tensor[]) => Tensor
+  /** Dual step size `sigma`. */
   dualStepsize: number | Tensor
+  /** Primal step size `tau`. */
   primalStepsize: number | Tensor
+  /** Relaxation parameter `theta`. */
   relaxation: number
+  /** Dual variables `z_k`, one tensor per row of the operator. */
   duals: Tensor[]
+  /** Relaxed primal variables `xBar_k`, one tensor per column of the operator. */
   relaxed: Tensor[]
 }
 
+/** Options of {@link pdhg}. */
 export interface PDHGOptions {
+  /** Maximum number of iterations. Default 32. */
   maxIterations?: number
-  /** Tolerance of the relative change of the primal solution. With zero all iterations are run. */
+  /**
+   * Tolerance for the relative change of the primal solution, `||x_{k+1} - x_k||_2 < tolerance ||x_{k+1}||_2`.
+   * Default 0, for which `maxIterations` iterations are run.
+   */
   tolerance?: number
+  /** Primal step size `tau`. By default chosen from the operator norm, see {@link pdhg}. */
   primalStepsize?: number | Tensor
+  /** Dual step size `sigma`. By default chosen from the operator norm, see {@link pdhg}. */
   dualStepsize?: number | Tensor
-  /** Relaxation parameter, one is no relaxation. */
+  /** Relaxation parameter `theta` in `[0, 1]`. Default 1. */
   relaxation?: number
-  /** Relaxed primal variables of a previous run, for a warm start. */
+  /** Relaxed primal variables for a warm start, one per column of the operator. Default `initialValues`. */
   initialRelaxed?: Tensor[]
-  /** Dual variables of a previous run, for a warm start. */
+  /** Dual variables for a warm start, one per row of the operator. Default zero. */
   initialDuals?: Tensor[]
+  /** Called after each iteration. If it returns `false`, the algorithm stops at that iteration. */
   callback?: OptimizerCallback<PDHGStatus>
 }
 
 type Functional = ProximableFunctionalSeparableSum | ProximableFunctional | null
 
+/** `f` as a separable sum; `null` becomes `length` zero functionals. */
 function separableSum(f: Functional, length: number): ProximableFunctionalSeparableSum {
   if (f === null) return new ProximableFunctionalSeparableSum(...Array.from({ length }, () => new ZeroFunctional()))
   if (f instanceof ProximableFunctionalSeparableSum) return f
@@ -49,14 +64,42 @@ function stepsizeFor(norm: number, other?: number | Tensor): number | Tensor {
 }
 
 /**
- * Primal-dual hybrid gradient algorithm for `min_x f(K x) + g(x)`.
+ * Primal-dual hybrid gradient algorithm (PDHG).
  *
- * `operator` is the linear operator `K` or a matrix of operators with `m` rows and `n` columns; `null` is the
- * identity. `f` and `g` are proximable functionals or separable sums of `m` and `n` functionals; `null` is the
- * zero functional. `initialValues` and the result hold one tensor per column.
+ * Solves the minimization problem `min_x f(K x) + g(x)` with a linear operator `K` and proper, convex,
+ * lower-semicontinuous functionals `f` and `g`. PDHG is a primal-dual algorithm that performs the steps
  *
- * If no step is given both are `0.95 / ||K||`; if one is given the other is chosen such that their product is
- * `0.95 / ||K||^2`. The norm is then estimated by power iterations.
+ * ```text
+ * z_{k+1} = prox_{sigma f*}(z_k + sigma K xBar_k)
+ * x_{k+1} = prox_{tau g}(x_k - tau K^H z_{k+1})
+ * xBar_{k+1} = x_{k+1} + theta (x_{k+1} - x_k)
+ * ```
+ *
+ * where `prox` is the proximal operator, `f*` the convex conjugate of `f`, `tau` and `sigma` the primal and dual
+ * step sizes and `theta` in `[0, 1]` the relaxation parameter.
+ *
+ * The operator is a linear operator or an `m x n` matrix of linear operators, and `f` and `g` are single
+ * functionals or separable sums of `m` and `n` functionals. The problem solved is thus
+ * `min_{x = (x_1, ..., x_n)} sum_{i=1}^m f_i((K x)_i) + sum_{j=1}^n g_j(x_j)`.
+ *
+ * If neither step size is given, both are `0.95 / ||K||_2`. If one is given, the other is chosen such that
+ * `tau sigma = 0.95 / ||K||_2^2`. The operator norm `||K||_2` is then estimated by a power iteration that starts
+ * from random values, which can be expensive.
+ *
+ * For a warm start the initial relaxed primal and dual variables can be given, e.g. from the status of a previous
+ * run. The iteration stops after `maxIterations` iterations, if the callback returns `false`, or, for a positive
+ * `tolerance`, once the relative change of the primal solution is below it.
+ *
+ * @param f - Functional `f`. `null` is the zero functional.
+ * @param g - Functional `g`. `null` is the zero functional.
+ * @param operator - Linear operator or matrix of linear operators `K`. `null` is the identity; `f` and `g` then
+ *   need the same number of functionals.
+ * @param initialValues - Initial guess of the solution, one tensor per column of the operator.
+ * @param options - See {@link PDHGOptions}.
+ * @returns The primal solution, one tensor per column of the operator. If both `f` and `g` are `null`, a warning
+ *   is logged and `initialValues` itself is returned.
+ * @throws If the numbers of functionals, initial values or warm start variables do not match the rows and columns
+ *   of the operator.
  */
 export async function pdhg(
   f: Functional,

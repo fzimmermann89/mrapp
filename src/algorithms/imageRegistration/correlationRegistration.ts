@@ -4,12 +4,14 @@ import type { Tensor } from '../../tensor/index.ts'
 import { gaussianFilter } from '../../utils/filters.ts'
 import { padOrCrop } from '../../utils/padOrCrop.ts'
 
+/** Options of {@link correlationRegistration}. */
 export interface CorrelationRegistrationOptions {
   /**
-   * Mask or weight. Values outside are suppressed in both images. The mask is smoothed before it is applied.
+   * Mask or weight with the spatial shape of the images. Values outside are suppressed in both the fixed and the
+   * moving image. The mask is smoothed and scaled to a maximum of one before it is applied.
    */
   mask?: Tensor
-  /** Standard deviation of the Gaussian smoothing of the mask in voxels. */
+  /** Standard deviation of the Gaussian smoothing of the mask in voxels. Default 1.5. */
   smoothMaskSigma?: number
   /**
    * Boolean mask of the allowed shifts with shape `(*batch, 1, z-shift, y-shift, x-shift)` and zero shift in its
@@ -19,12 +21,22 @@ export interface CorrelationRegistrationOptions {
 }
 
 /**
- * Estimate a 2D or 3D shift with a normalized cross-correlation calculated by FFT.
+ * Estimate a 2D or 3D shift using an FFT-based normalized cross-correlation.
  *
- * `fixed` and `moving` have the shape `(*batch, channels, z, y, x)`. Complex images are registered
- * phase-sensitively; pass magnitude images to ignore the phase. Returns the shift in voxels of shape `(*batch)`
- * to apply to `moving` to align it to `fixed`, refined to a fraction of a voxel. For 2D inputs (`z = 1`) the
- * z-shift is zero.
+ * The images are centered by their joint mean, weighted with the mask and correlated for all integer shifts,
+ * summed over the channels. The correlation is normalized by the energies of both images in the overlap. Shifts
+ * for which the masks overlap by less than half of the maximum are excluded. The shift with the largest
+ * correlation is refined to a fraction of a voxel by a parabola through the peak and its two neighbours along each
+ * axis.
+ *
+ * @param fixed - Fixed image, shape `(*batch, channels, z, y, x)`.
+ * @param moving - Moving image of the same shape. Complex images are registered phase-sensitively; pass magnitude
+ *   images to ignore the phase.
+ * @param options - See {@link CorrelationRegistrationOptions}.
+ * @returns Estimated shift in voxels to apply to `moving` to align it to `fixed`, each component of shape
+ *   `(*batch)`. For 2D inputs (`z = 1`) the z-shift is zero.
+ * @throws If the shapes of the images, the mask or the search mask are invalid, `smoothMaskSigma` is not positive,
+ *   or no shift with a finite correlation is found.
  */
 export async function correlationRegistration(
   fixed: Tensor,

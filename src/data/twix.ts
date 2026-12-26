@@ -5,6 +5,7 @@ import type { IsmrmrdHeader, SequenceParametersType } from './ismrmrd/IsmrmrdHea
 import type { IsmrmrdAcquisitions } from './ismrmrd/readIsmrmrd.ts'
 import { makeHeader } from './ismrmrdHeader.ts'
 
+/** Names of the protocol buffers that are read. */
 const PROTOCOL_BUFFERS = ['Config', 'Dicom', 'Meas', 'MeasYaps', 'Phoenix']
 
 /** Bits in the Siemens measurement data header (MDH) evaluation mask. */
@@ -31,28 +32,41 @@ const FLAGS = (
 
 /** Sizes and byte offsets for Siemens measurement and channel headers. */
 interface TwixLayout {
+  /** Size of the header of a scan in bytes, 0 if there is none. */
   scanHeader: number
+  /** Size of the header in front of the samples of each channel, in bytes. */
   channelHeader: number
+  /** Offset of the evaluation mask in the header of a scan. */
   mask: number
+  /** Offset of the ICE program parameters in the header of a scan. */
   ice: number
+  /** Offset of the slice position and the orientation quaternion in the header of a scan. */
   position: number
 }
 
 // VB stores the measurement header in each channel. VD has a separate scan header.
+/** Layout of VB measurements. */
 const VB: TwixLayout = { scanHeader: 0, channelHeader: 128, mask: 20, ice: 80, position: 96 }
+/** Layout of VD measurements. */
 const VD: TwixLayout = { scanHeader: 192, channelHeader: 32, mask: 40, ice: 128, position: 100 }
 
 // Only read scalar XProtocol fields needed in addition to the ASCCONV block.
 const XPROTOCOL =
   /<Param(?:String|Long|Double)\."(ManufacturersModelName|SoftwareVersions|tPatientName|tPatientPosition|tProtocolName|iNoOfFourierColumns|iPEFTLength|i3DFTLength|ImageColumns|ImageLines|flReadoutOSFactor|PhaseOversampling|lEchoSpacing|ucSequenceType)">\s*\{\s*(?:<Precision>\s+\d+\s+)?("[^"]*"|[^\s{}]+)\s*\}/g
+/** An assignment `name = value` of the ASCCONV block. */
 const ASCCONV = /^[ \t]*([\w.[\]]+)[ \t]*=[ \t]*("[^\r\n]*"|\S+)/gm
+/** Sequence type names by the value of `ucSequenceType`. */
 const SEQUENCE_TYPES: Record<number, string> = { 1: 'Flash', 2: 'SSFP', 4: 'EPI', 8: 'TurboSpinEcho', 16: 'ChemicalShiftImaging', 32: 'FID' }
+/** Trajectory types by the value of `sKSpace.ucTrajectory`. */
 const TRAJECTORIES: Record<number, 'cartesian' | 'radial' | 'spiral'> = { 1: 'cartesian', 2: 'radial', 4: 'spiral' }
 
+/** Protocol parameters by name, as text. */
 type Params = Record<string, string>
 
+/** The value without surrounding double quotes. */
 const unquote = (value: string): string => value.replace(/^"+|"+$/g, '')
 
+/** The protocol parameter `key`; throws if it is missing. */
 const required = (params: Params, key: string): string => {
   if (!(key in params)) throw new Error(`Missing Twix protocol parameter '${key}'.`)
   return params[key]
@@ -64,6 +78,9 @@ const required = (params: Params, key: string): string => {
  * `buffers` are the decoded measurement buffers keyed by Siemens buffer name. MeasYaps takes precedence for
  * ASCCONV assignments and Dicom for scanner strings. Returns the protocol parameters as strings, with array
  * indices retained in the keys.
+ *
+ * @param buffers - Text of the protocol buffers by name.
+ * @returns The protocol parameters.
  */
 export function parseProtocol(buffers: Record<string, string>): Params {
   const params: Params = {}
@@ -83,6 +100,9 @@ export function parseProtocol(buffers: Record<string, string>): Params {
  * Convert Siemens sequence parameters to ISMRMRD units, times in ms and flip angles in degrees.
  *
  * Only the first `lContrasts` echo times describe the acquisition. Later entries can contain scanner defaults.
+ *
+ * @param params - Protocol parameters from `parseProtocol`.
+ * @returns The sequence parameters of an ISMRMRD header.
  */
 export function sequenceParameters(params: Params): SequenceParametersType {
   /** Collect positive array entries in index order, optionally limiting the number of indices. */
@@ -113,6 +133,12 @@ export function sequenceParameters(params: Params): SequenceParametersType {
  * readout providing the sample count, coil count, measurement identifier and encoding centers. The header
  * describes the scanner protocol; a custom Pulseq sequence may require different reconstruction dimensions or a
  * different trajectory type.
+ *
+ * @param params - Protocol parameters from `parseProtocol`.
+ * @param acquisitions - The acquisitions of the measurement.
+ * @param image - Index of a representative imaging acquisition.
+ * @returns The ISMRMRD header.
+ * @throws If a required protocol parameter is missing.
  */
 export function twixHeader(params: Params, acquisitions: IsmrmrdAcquisitions, image: number): IsmrmrdHeader {
   const base = Number(required(params, 'sKSpace.lBaseResolution'))
@@ -161,6 +187,11 @@ export function twixHeader(params: Params, acquisitions: IsmrmrdAcquisitions, im
  * `index` is the zero-based measurement index; negative values count from the end. Returns the header layout,
  * the byte offsets of the first protocol buffer, of the scans and of their exclusive end, and the number of
  * protocol buffers.
+ *
+ * @param view - Content of the file.
+ * @param index - Index of the measurement.
+ * @returns Layout, offset of the protocol buffers, offset of the scans, end of the scans, number of buffers.
+ * @throws A `RangeError` if the measurement does not exist.
  */
 export function measurementBounds(view: DataView, index: number): [layout: TwixLayout, buffers: number, offset: number, end: number, count: number] {
   let end = view.byteLength
@@ -184,7 +215,14 @@ export function measurementBounds(view: DataView, index: number): [layout: TwixL
   return [layout, start + 8, start + length, end, count]
 }
 
-/** Yield the name, data offset and length of each recognized protocol buffer. */
+/**
+ * Yield the name, data offset and length of each recognized protocol buffer.
+ *
+ * @param view - Content of the file.
+ * @param offset - Offset of the first protocol buffer.
+ * @param end - Offset at which the protocol buffers end.
+ * @param count - Number of protocol buffers.
+ */
 export function* protocolBuffers(view: DataView, offset: number, end: number, count: number): Generator<[name: string, start: number, size: number]> {
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
   for (let k = 0; k < count; k++) {
@@ -199,7 +237,13 @@ export function* protocolBuffers(view: DataView, offset: number, end: number, co
   }
 }
 
-/** Check for a recognized protocol buffer without reading its payload. */
+/**
+ * Check whether the content is a Siemens Twix file, by a recognized protocol buffer and without reading its
+ * payload.
+ *
+ * @param bytes - Content of the file, of which only the beginning is inspected.
+ * @returns Whether the content is a VB or VD Twix file.
+ */
 export function isTwixFile(bytes: Uint8Array): boolean {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   try {
@@ -245,7 +289,10 @@ function emptyAcquisitions(length: number): IsmrmrdAcquisitions {
   }
 }
 
-/** Map the Siemens scan header at `start` and its evaluation mask to the ISMRMRD counters, flags and geometry of acquisition `i`. */
+/**
+ * Map the Siemens scan header at `start` and its evaluation mask to the ISMRMRD counters, flags and geometry of
+ * acquisition `i`.
+ */
 function acquisitionHeader(
   acq: IsmrmrdAcquisitions,
   i: number,
@@ -333,6 +380,10 @@ function* iterHeaders(
  *
  * Throws a `RangeError` if the selected measurement does not exist, and an `Error` if required protocol
  * parameters are missing or a scan has an unsupported layout.
+ *
+ * @param bytes - Content of the file.
+ * @param measurement - Index of the measurement. Default -1, the last one.
+ * @returns The ISMRMRD header and the acquisitions.
  */
 export function readTwix(bytes: Uint8Array, measurement = -1): [header: IsmrmrdHeader, acquisitions: IsmrmrdAcquisitions] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

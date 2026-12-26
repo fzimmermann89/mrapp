@@ -15,7 +15,14 @@ import type { KData } from './KData.ts'
 import type { KNoise } from './KNoise.ts'
 import { SpatialDimension } from './SpatialDimension.ts'
 
-/** The size (z, y, x) for downsampling: `downsampledSize`, but not larger than the last three dimensions of the data. */
+/**
+ * Make sure that the downsampled size is available for z, y, x and is not larger than the size of the data.
+ *
+ * @param dataSize - Shape of the data; the last three dimensions are (z, y, x).
+ * @param downsampledSize - Desired size of the downsampled data; a number is used for all three directions.
+ *   Without it the size of the data is returned.
+ * @returns Size (z, y, x) of the downsampled data.
+ */
 export function getDownsampledSize(dataSize: Shape, downsampledSize?: number | SpatialDimension<number>): [number, number, number] {
   const size = dataSize.slice(-3) as [number, number, number]
   if (downsampledSize === undefined) return size
@@ -23,21 +30,25 @@ export function getDownsampledSize(dataSize: Shape, downsampledSize?: number | S
   return [Math.min(wanted.z, size[0]), Math.min(wanted.y, size[1]), Math.min(wanted.x, size[2])]
 }
 
+/** Options shared by the calculations of coil sensitivity maps from coil images. */
 export interface CsmFromImageOptions {
-  /** Width of the smoothing filter. Default 5. */
+  /** Width in voxels of the smoothing filter along z, y and x, or one number for all directions. Default 5. */
   smoothingWidth?: number | SpatialDimension<number>
   /**
-   * The images are downsampled to this size before the maps are calculated, and the maps are upsampled to the
-   * original size. Without it there is no downsampling.
+   * The images are downsampled to this size before the maps are calculated, which speeds up the calculation and
+   * reduces the memory requirements, and the maps are upsampled to the original size. Without it there is no
+   * downsampling.
    */
   downsampledSize?: number | SpatialDimension<number>
 }
 
+/** Options of `CsmData.fromIDataWalsh` and `CsmData.fromKDataWalsh`. */
 export interface CsmWalshOptions extends CsmFromImageOptions {
-  /** Resolve the global phase ambiguity with the phase alignment of the Inati method. Default true. */
+  /** Resolve the global phase ambiguity with the phase alignment described in [INA2013], see `walsh`. Default `true`. */
   alignPhase?: boolean
 }
 
+/** Options of `CsmData.fromIDataInati` and `CsmData.fromKDataInati`. */
 export interface CsmInatiOptions extends CsmFromImageOptions {
   /** Number of iterations that refine the combined image and the maps. Default 10. */
   nIterations?: number
@@ -50,14 +61,26 @@ async function coilImages(kdata: KData, noise?: KNoise): Promise<IData> {
   return (await DirectReconstruction.create({ kdata, csm: null, noise })).forward(kdata)
 }
 
-/** Coil sensitivity maps with shape `(*other, coils, z, y, x)`. */
+/**
+ * Coil sensitivity maps (csm).
+ *
+ * `data` holds the complex maps with shape `(*other, coils, z, y, x)`, without unit, and `header` the image header
+ * as for `IData`. The static methods estimate the maps from coil images or from k-space data.
+ */
 export class CsmData extends IData {
   /**
-   * ESPIRiT sensitivity estimation from acquisition or separate calibration data.
+   * ESPIRiT sensitivity estimation.
    *
-   * The calibration region is prepared with `KData.acs` (`calibrationSize` requests its widths), the maps are
-   * estimated on the encoded image grid, see `espirit`, and cropped to the reconstruction grid. Cartesian data
-   * may be undersampled outside the calibration region; non-Cartesian data are gridded approximately.
+   * The calibration data are prepared with `KData.acs`, the maps are estimated on the encoded image grid, see
+   * `espirit`, and cropped to the reconstruction grid.
+   *
+   * @param acs - Acquisition or separate calibration data. Cartesian data may be undersampled outside of the
+   *   central calibration region. Non-Cartesian data are gridded approximately, using a density compensation.
+   * @param options - The options of `espirit`, and `calibrationSize`: the requested width, or widths per axis, of
+   *   the calibration region. Without it a common centered square or cube is inferred by `KData.acs`.
+   * @returns The coil sensitivity maps.
+   * @throws If the requested calibration region is not covered or is smaller than the kernel on an active axis, or
+   *   if the reconstruction geometry is not a crop of the encoded image grid.
    */
   static async fromKDataEspirit(acs: KData, options: EspiritOptions & { calibrationSize?: number | SpatialDimension<number> } = {}): Promise<CsmData> {
     const { calibrationSize, ...espiritOptions } = options
@@ -84,23 +107,51 @@ export class CsmData extends IData {
     return new this(csmData, await IHeader.fromKHeader(acs.header))
   }
 
-  /** Maps from k-space data using Walsh's method on the coil images of a direct reconstruction, prewhitened with `noise`. See `walsh`. */
+  /**
+   * Create coil sensitivity maps from k-space data using Walsh's method. See also `walsh`.
+   *
+   * The maps are calculated from the coil images of a direct reconstruction of the data.
+   *
+   * @param kdata - K-space data.
+   * @param options - See {@link CsmWalshOptions}, and `noise`: noise measurement for prewhitening.
+   * @returns The coil sensitivity maps.
+   */
   static async fromKDataWalsh(kdata: KData, options: CsmWalshOptions & { noise?: KNoise } = {}): Promise<CsmData> {
     return this.fromIDataWalsh(await coilImages(kdata, options.noise), options)
   }
 
-  /** Maps from the images of each coil using Walsh's method. See `walsh`. */
+  /**
+   * Create coil sensitivity maps from image data using Walsh's method. See also `walsh`.
+   *
+   * @param idata - Images of each coil element.
+   * @param options - See {@link CsmWalshOptions}.
+   * @returns The coil sensitivity maps, normalized to unit norm over the coils, with the header of `idata`.
+   */
   static fromIDataWalsh(idata: IData, options: CsmWalshOptions = {}): CsmData {
     const { smoothingWidth = 5, alignPhase = true, downsampledSize } = options
     return this.fromLowres(idata, (x) => walsh(x, smoothingWidth, { alignPhase }), downsampledSize)
   }
 
-  /** Maps from k-space data using the iterative Inati method on the coil images of a direct reconstruction, prewhitened with `noise`. See `inati`. */
+  /**
+   * Create coil sensitivity maps from k-space data using the iterative Inati method. See also `inati`.
+   *
+   * The maps are calculated from the coil images of a direct reconstruction of the data.
+   *
+   * @param kdata - K-space data.
+   * @param options - See {@link CsmInatiOptions}, and `noise`: noise measurement for prewhitening.
+   * @returns The coil sensitivity maps.
+   */
   static async fromKDataInati(kdata: KData, options: CsmInatiOptions & { noise?: KNoise } = {}): Promise<CsmData> {
     return this.fromIDataInati(await coilImages(kdata, options.noise), options)
   }
 
-  /** Maps from the images of each coil using the iterative Inati method. See `inati`. */
+  /**
+   * Create coil sensitivity maps from image data using the iterative Inati method. See also `inati`.
+   *
+   * @param idata - Images of each coil element.
+   * @param options - See {@link CsmInatiOptions}.
+   * @returns The coil sensitivity maps, normalized to unit norm over the coils, with the header of `idata`.
+   */
   static fromIDataInati(idata: IData, options: CsmInatiOptions = {}): CsmData {
     const { smoothingWidth = 5, nIterations = 10, downsampledSize } = options
     return this.fromLowres(idata, (x) => inati(x, smoothingWidth, { nIterations }), downsampledSize)
@@ -115,7 +166,11 @@ export class CsmData extends IData {
     return new this(csm, idata.header)
   }
 
-  /** The operator that multiplies an image with the coil sensitivity maps. */
+  /**
+   * Create a sensitivity operator.
+   *
+   * @returns The operator that multiplies an image `(*other, 1, z, y, x)` with the coil sensitivity maps.
+   */
   asOperator(): SensitivityOp {
     return new SensitivityOp(this.data)
   }

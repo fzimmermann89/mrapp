@@ -9,17 +9,19 @@ import { interpolate } from '../../utils/interpolate.ts'
 import { lbfgs } from '../optimizers/lbfgs.ts'
 import { SAMPLING, checkImages, sampleVolume } from './affineRegistration.ts'
 
+/** Options of {@link splineRegistration}. */
 export interface SplineRegistrationOptions {
+  /** Positive factor by which the images are downsampled along the registered axes before the registration. */
   downsamplingFactor: number
-  /** Window size of the NCC similarity measure. */
+  /** Window size in voxels of the NCC similarity measure, clipped to the downsampled image size. */
   windowSize: number
   /** Spacing of the control points in voxels of the full resolution. */
   controlPointSpacing: SpatialDimension
   /** Weight of the L2 regularization of the second differences of the displacement. */
   regularizationWeight: number
-  /** Weight or mask. Without it no weighting is applied. */
+  /** Weight or mask of the similarity measure, downsampled like the images. Without it no weighting is applied. */
   weight?: Tensor
-  /** Maximum number of iterations of the LBFGS optimizer. */
+  /** Maximum number of iterations of the LBFGS optimizer. Default 120. */
   maxIterations?: number
 }
 
@@ -32,8 +34,16 @@ const components = (stacked: Tensor): [Tensor | null, Tensor, Tensor] => {
 /**
  * Run one B-spline registration level.
  *
- * `fixed` and `moving` have the shape `(*batch, channels, z, y, x)`; images with `z = 1` are registered in 2D.
- * Returns the operator that moves `moving` onto `fixed`.
+ * Both images are downsampled by area averaging. LBFGS with a strong Wolfe line search then finds the control
+ * points of a B-spline displacement field, starting from zero, that maximize the local normalized
+ * cross-correlation (NCC) between the fixed image and the resampled moving image, minus the mean squared second
+ * difference of the displacement times `regularizationWeight`. Images with `z = 1` are registered in 2D.
+ *
+ * @param fixed - Fixed image, shape `(*batch, channels, z, y, x)`.
+ * @param moving - Moving image of the same shape.
+ * @param options - See {@link SplineRegistrationOptions}.
+ * @returns The operator that resamples `moving` at full resolution to align it to `fixed`.
+ * @throws If the images differ in shape, have less than 5 dimensions, or the downsampling factor is not positive.
  */
 export async function splineRegistration(fixed: Tensor, moving: Tensor, options: SplineRegistrationOptions): Promise<GridSamplingOp> {
   const { downsamplingFactor, windowSize, controlPointSpacing, regularizationWeight, weight, maxIterations = 120 } = options

@@ -3,19 +3,27 @@ import { polar, stack, tensor, tidy, tidyAsync, where } from '../../tensor/index
 import type { Tensor } from '../../tensor/index.ts'
 import { normalizeIndex, normalizeIndices } from '../../utils/reshape.ts'
 
-/** Acquired part of a partial Fourier axis. */
+/** Acquired part of a partial Fourier axis, as found by {@link partialFourierCenter}. */
 export interface PartialFourierCenter {
-  /** Symmetric taper of the fully acquired centre, broadcastable along the partial Fourier axis. */
+  /**
+   * Hann taper over the symmetrically acquired centre and zero outside of it. It has the rank of the mask, the
+   * size of the partial Fourier axis along that axis and one along the others.
+   */
   center: Tensor
-  /** Number of acquired conjugate pairs around the centre. */
+  /** Number of acquired conjugate pairs around DC, which is at index `floor(size / 2)`. */
   radius: number
   /** Acquired side: -1 if the samples start at the lower edge, otherwise +1. */
   side: number
 }
 
 /**
- * The symmetric centre taper, its radius and the acquired side of a mask along `axis`, or `null` if all samples
- * are acquired. Reads the mask back.
+ * Find the symmetrically acquired centre of a partial Fourier acquisition. Reads the mask back.
+ *
+ * @param acquiredMask - Boolean mask of the acquired samples on the full centred Cartesian grid.
+ * @param axis - Partial Fourier axis, as a nonnegative index.
+ * @returns The taper of the centre, its radius and the acquired side, or `null` if all samples are acquired.
+ * @throws If the mask differs along another dimension than `axis`, is empty, if the acquired samples are not
+ *   contiguous or do not touch an edge, or if they do not include DC and at least one conjugate pair.
  */
 export async function partialFourierCenter(acquiredMask: Tensor, axis: number): Promise<PartialFourierCenter | null> {
   const others = acquiredMask.shape.map((_, d) => d).filter((d) => d !== axis)
@@ -43,11 +51,18 @@ export async function partialFourierCenter(acquiredMask: Tensor, axis: number): 
 /**
  * Complete Cartesian k-space using homodyne ramp weighting.
  *
- * Returns `F(p Re(conj(p) F^H(w k)))` with the phase `p` estimated from a tapered symmetric centre and linear
- * ramp weights `w`. `kspace` are complex data on the full centred Cartesian grid, `acquiredMask` is a boolean
- * mask as for `pocs`, `dims` are the axes of the centred orthonormal FFT, including `partialFourierDim`.
- * The result has the shape of `kspace` and keeps signed image amplitudes. Acquired values may change; fully
- * sampled data are returned unchanged.
+ * Returns `F(p Re(conj(p) F^H(w k)))` with the phase `p` estimated from a tapered symmetric centre. The weights `w`
+ * are a linear ramp along the partial Fourier axis: 0 where the conjugate sample was acquired instead, rising from
+ * 0 to 2 over the symmetrically acquired centre, and 2 where only this side was acquired.
+ *
+ * @param kspace - Complex data on the full centred Cartesian grid.
+ * @param acquiredMask - Boolean acquisition mask, broadcastable to `kspace`; see `pocs` for the requirements.
+ * @param dims - Axes of the centred orthonormal FFT, including `partialFourierDim`.
+ * @param partialFourierDim - Partial Fourier axis. Negative values count from the end.
+ * @returns Phase-restored k-space with the shape of `kspace`. Signed image amplitudes are retained. Acquired values
+ *   may change; fully sampled data are returned unchanged.
+ * @throws If the mask is not boolean or not a valid partial Fourier mask, or if `dims` does not include
+ *   `partialFourierDim`.
  */
 export async function homodyne(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number): Promise<Tensor> {
   if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')

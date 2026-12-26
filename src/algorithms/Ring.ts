@@ -3,10 +3,14 @@ import { KTrajectory } from '../data/KTrajectory.ts'
 import { broadcastTensors, einsum, lstsq, polar, stack, svdvals, tensor, tidy, tidyAsync } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
 
+/** Options of {@link Ring.create}. */
 export interface RingOptions {
   /** Number of partner spokes used for each spoke. The spokes closest to orthogonal are chosen. Default 1. */
   nIntersections?: number
-  /** Maximum distance of an intersection from the nominal k-space center along a spoke, in units of the trajectory. Default 1. */
+  /**
+   * Maximum distance of an intersection from the nominal k-space center along a spoke, in units of the
+   * trajectory. Should be larger than the expected shifts. Default 1.
+   */
   searchRadius?: number
   /** Target spacing of the fine grid along each spoke, in units of the trajectory. Default 0.01. */
   resolution?: number
@@ -17,26 +21,51 @@ export interface RingOptions {
 /**
  * Gradient delay correction of 2D radial acquisitions with RING.
  *
- * Gradient delays shift each radial spoke by `S n`, with the unit vector `n` along the readout and a symmetric
- * matrix `S`. Radial spoke intersections for gradient delay estimation (RING) finds `S` from the intersections
- * of (nearly) orthogonal spokes: each spoke is low-pass filtered and interpolated to a fine grid around the
- * nominal k-space center, the pair of samples of a spoke and a partner spoke with the most similar signal in all
- * coils is their intersection, and each intersection gives two linear equations for `S`, which are solved in
- * the least squares sense.
+ * Gradient delays shift each radial spoke by `S n`, where `n` is the unit vector along the readout direction of
+ * the spoke and `S` is a symmetric matrix. In radial spoke intersections for gradient delay estimation (RING)
+ * [ROS2019], `S` is estimated from the intersection points of (nearly) orthogonal spokes:
  *
- * `await Ring.create(kdata)` estimates one `S` from all readouts, which have to be straight, equidistantly
- * sampled lines within the same kx-ky plane passing close to the k-space center. `correct` returns a copy of
- * k-space data or of a trajectory with the corrected trajectory.
+ * - Each spoke is low-pass filtered and interpolated to a fine grid around the nominal k-space center.
+ * - For each spoke and its partner spokes, the pair of samples with the most similar signal in all coils is
+ *   considered as the intersection of both spokes.
+ * - As both spokes are at the same true k-space position at the intersection, each intersection gives two linear
+ *   equations for `S`, which are solved in the least squares sense.
+ *
+ * All readouts of the k-space data are used to estimate a single `S`. The readouts have to be straight,
+ * equidistantly sampled lines within the same kx-ky plane passing close to the k-space center and should have the
+ * same contrast. Few spokes are sufficient [ROS2019], but the signal has to differ between the coils. The estimate
+ * can be inaccurate for single-coil data.
+ *
+ * `await Ring.create(kdata)` estimates the delays and `correct` returns a copy of k-space data or of a trajectory
+ * with the corrected trajectory. The estimate can be obtained from a subset of the readouts and applied to all.
+ *
+ * References:
+ * - [ROS2019] Rosenzweig S, Holme HCM, Uecker M (2019) Simple auto-calibrated gradient delay estimation from few
+ *   spokes using Radial Intersections (RING). MRM 81(3) https://doi.org/10.1002/mrm.27506
  */
 export class Ring {
-  /** Symmetric matrix `S` with the elements `((Syy, Sxy), (Sxy, Sxx))`. */
+  /** Symmetric matrix `S` of shape `(2, 2)` with the elements `((Syy, Sxy), (Sxy, Sxx))`, in units of the trajectory. */
   readonly delay: Tensor
 
+  /**
+   * Wrap a known delay matrix. Use {@link Ring.create} to estimate it from data.
+   *
+   * @param delay - Symmetric matrix `S` of shape `(2, 2)` with the elements `((Syy, Sxy), (Sxy, Sxx))`.
+   */
   constructor(delay: Tensor) {
     this.delay = delay
   }
 
-  /** Estimate the gradient delays from k-space data of a 2D radial acquisition with the nominal trajectory. */
+  /**
+   * Estimate the gradient delays.
+   *
+   * @param kdata - K-space data of a 2D radial acquisition with the nominal trajectory.
+   * @param options - See {@link RingOptions}.
+   * @returns The estimate. A warning is logged if an intersection is at the border of the search region.
+   * @throws If the readouts are not straight, equidistantly sampled lines within one kx-ky plane, if they do not
+   *   cover the search region around the k-space center, or if the intersecting spokes have less than three
+   *   different directions.
+   */
   static async create(kdata: KData, options: RingOptions = {}): Promise<Ring> {
     const { nIntersections = 1, searchRadius = 1.0, resolution = 0.01, cropFactor = 0.6 } = options
     const nK0 = kdata.data.shape.at(-1)!
@@ -130,7 +159,16 @@ export class Ring {
     })
   }
 
-  /** A copy of k-space data, or of a trajectory, of a 2D radial acquisition with the nominal trajectory corrected for the gradient delays. */
+  /**
+   * Correct the trajectory for the gradient delays.
+   *
+   * Each readout is shifted by `S n`, with the unit vector `n` from its first to its last sample in the kx-ky
+   * plane.
+   *
+   * @param kdataOrTraj - K-space data, or a trajectory, of a 2D radial acquisition with the nominal trajectory.
+   * @returns A copy with the corrected trajectory. For k-space data the header is cloned and the data tensor is
+   *   shared with the input.
+   */
   correct<T extends KData | KTrajectory>(kdataOrTraj: T): T {
     if (kdataOrTraj instanceof KData) return new KData(kdataOrTraj.header.clone(), kdataOrTraj.data, this.correct(kdataOrTraj.traj)) as T
     const traj: KTrajectory = kdataOrTraj

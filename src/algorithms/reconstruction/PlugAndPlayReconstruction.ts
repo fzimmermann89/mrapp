@@ -19,14 +19,22 @@ import type { DcfMethod } from './Reconstruction.ts'
  * and are prewhitened with `noise`, and the iteration starts from the adjoint reconstruction.
  */
 export abstract class NetworkReconstruction<O extends DirectReconstructionOptions> extends DirectReconstruction<O> {
+  /** The default density compensation of the iterative reconstructions is Pipe's method. */
   override dcfMethod: DcfMethod = 'pipe'
+  /** Set up the operators and prewhiten explicit sensitivity maps with the noise. */
   protected override async setup(options: O): Promise<void> {
     await super.setup(options)
     const explicit = options.csm instanceof CsmData || options.csm instanceof SensitivityOp
     if (options.noise !== undefined && explicit) this.csmOp = new SensitivityOp(prewhitenTensor(this.csmOp!.csm, options.noise))
   }
 
-  /** The prewhitened data, the acquisition model, and the adjoint reconstruction, density compensated if a density compensation is available. */
+  /**
+   * What an iteration starts from.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The prewhitened data, the acquisition model (Fourier operator and coil sensitivities), and the adjoint
+   *   reconstruction, density compensated if a density compensation is available.
+   */
   protected start(kdata: KData): [data: Tensor, acquisitionModel: LinearOperator, initialValue: Tensor] {
     if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
     let acquisitionModel = this.fourierOp
@@ -36,10 +44,17 @@ export abstract class NetworkReconstruction<O extends DirectReconstructionOption
   }
 }
 
+/**
+ * Options of `PlugAndPlayReconstruction.create`.
+ *
+ * Of the inherited options, `noise` prewhitens the data and explicit sensitivity maps, which are given in the
+ * original coil basis, and `dcf` is only used for the initial adjoint reconstruction and the estimation of the
+ * sensitivity maps.
+ */
 export interface PlugAndPlayReconstructionOptions extends DirectReconstructionOptions {
   /** Image denoiser that keeps shape and dtype. It may return a promise, as a network does. */
   denoiser: (image: Tensor) => Tensor | Promise<Tensor>
-  /** Positive inverse ADMM penalty, as in `admmL2`. */
+  /** Positive finite scalar inverse ADMM penalty, as in `admmL2`. A penalty `rho` corresponds to `tau = 1 / rho`. */
   tau: number | Tensor
   /** Maximum number of ADMM iterations. Default 128. */
   maxIterations?: number
@@ -56,20 +71,32 @@ export interface PlugAndPlayReconstructionOptions extends DirectReconstructionOp
 /**
  * Plug-and-play reconstruction with an image denoiser and a quadratic data consistency.
  *
- * Iterates `admmL2` with the denoiser in place of the proximal step and returns the data-consistent iterate. The
- * initial image is the adjoint reconstruction, density compensated if a density compensation is available, which
- * is its only use. Explicit sensitivity maps are given in the original coil basis and are prewhitened with
- * `noise`. An arbitrary denoiser need not define an objective or guarantee convergence.
+ * Iterates `admmL2` for `1/2 ||A x - y||_2^2` with the split `z = x` and the denoiser in place of the proximal
+ * step, and returns the data-consistent iterate `x`. The initial image is the adjoint reconstruction, density
+ * compensated if a density compensation is available, without an additional normalization; choose the strength
+ * of the denoiser for the complex image convention and intensity scale of the reconstruction. Explicit
+ * sensitivity maps are given in the original coil basis and are prewhitened with `noise`. An arbitrary denoiser
+ * need not define a regularization objective or guarantee convergence.
+ *
+ * Instances are made with `await PlugAndPlayReconstruction.create(options)`.
  */
 export class PlugAndPlayReconstruction extends NetworkReconstruction<PlugAndPlayReconstructionOptions> {
+  /** Image denoiser that keeps shape and dtype. */
   denoiser: (image: Tensor) => Tensor | Promise<Tensor>
+  /** Inverse ADMM penalty. */
   tau: number | Tensor
+  /** Maximum number of ADMM iterations. */
   maxIterations: number
+  /** Relative tolerance of the primal and dual residuals; zero disables stopping. */
   tolerance: number
+  /** Maximum number of CG iterations per ADMM update. */
   cgMaxIterations: number
+  /** Absolute tolerance of the CG residual. */
   cgTolerance: number
+  /** Called with the ADMM status after each iteration. */
   callback?: OptimizerCallback<ADMML2Status>
 
+  /** Use `create`, which also sets up the operators. */
   protected constructor(options: PlugAndPlayReconstructionOptions) {
     super(options)
     const { denoiser, tau, maxIterations = 128, tolerance = 0, cgMaxIterations = 128, cgTolerance = 1e-6, callback } = options
@@ -82,7 +109,12 @@ export class PlugAndPlayReconstruction extends NetworkReconstruction<PlugAndPlay
     this.callback = callback
   }
 
-  /** Reconstruct `kdata`. */
+  /**
+   * Apply the reconstruction.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The data-consistent iterate as image.
+   */
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       const [data, acquisitionModel, initialValue] = own(() => this.start(kdata))

@@ -9,33 +9,57 @@ import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
 
+/** Options of `RegularizedIterativeSENSEReconstruction.create`. */
 export interface RegularizedIterativeSENSEReconstructionOptions extends DirectReconstructionOptions {
   /** Number of CG iterations. Default 5. */
   nIterations?: number
-  /** Regularization target with the shape of `B x`; a scalar is broadcast. Without it the target is zero. */
+  /**
+   * Regularization target `x_reg` with the output shape of `B`, e.g. a reference image for the identity operator.
+   * With the identity operator, a scalar target is broadcast to every pixel. Without it the target is zero, which
+   * gives the penalty `lambda ||B x||_2^2`.
+   */
   regularizationData?: number | Tensor
-  /** Strength of the regularization. Default 0. */
+  /** Strength `lambda` of the regularization. Default 0. */
   regularizationWeight?: number | Tensor
-  /** Linear operator `B` applied to the image in the regularization term. By default the identity. */
+  /** Linear operator `B` applied to the current estimate in the regularization term. By default the identity. */
   regularizationOp?: LinearOperator
 }
 
 /**
  * Regularized iterative SENSE reconstruction.
  *
- * Solves `min_x ||A x - y||_2^2 + l ||B x - x_reg||_2^2` with the acquisition model `A` (coil sensitivities and
- * Fourier operator), the data `y`, the regularization weight `l`, operator `B` and target `x_reg`, by conjugate
- * gradient iterations on `(A^H A + l B^H B) x = A^H y + l B^H x_reg`. A zero weight gives the unregularized
- * iterative SENSE reconstruction. The density compensation is only used for the sensitivity maps and
- * the starting value, the scaled direct reconstruction.
+ * Solves the problem `min_x ||A x - y||_2^2 + lambda ||B x - x_reg||_2^2` by using the conjugate gradient
+ * algorithm to solve `H x = b` with `H = A^H A + lambda B^H B` and `b = A^H y + lambda B^H x_reg`. `A` is the
+ * acquisition model (coil sensitivity maps, Fourier operator, k-space sampling), `y` is the acquired k-space data,
+ * `lambda` is the regularization strength, `B` is a linear operator applied to `x`, and `x_reg` is the target with
+ * the same shape as `B x`.
+ *
+ * For a zero `regularizationWeight` this reduces to the unregularized iterative SENSE problem
+ * `min_x ||A x - y||_2^2` [PRU2001]. In [PRU2001] a k-space weighting of the loss is used and a k-space filter is
+ * applied as a final step to null all k-space values outside the k-space coverage. This is not done here.
+ *
+ * The density compensation is only used for the sensitivity maps and for the starting value of CG, the scaled
+ * density compensated direct reconstruction. Exactly `nIterations` CG iterations are run, without a tolerance.
+ *
+ * Instances are made with `await RegularizedIterativeSENSEReconstruction.create(options)`.
+ *
+ * References:
+ * - [PRU2001] Pruessmann K, Weiger M, Boernert P, Boesiger P (2001) Advances in sensitivity encoding with
+ *   arbitrary k-space trajectories. MRM 46, 638-651. https://doi.org/10.1002/mrm.1241
  */
 export class RegularizedIterativeSENSEReconstruction extends DirectReconstruction<RegularizedIterativeSENSEReconstructionOptions> {
+  /** The default density compensation of the iterative reconstructions is Pipe's method. */
   override dcfMethod: DcfMethod = 'pipe'
+  /** Number of CG iterations. */
   nIterations: number
+  /** Regularization target `x_reg`, or `null` for a zero target. */
   regularizationData: Tensor | null
+  /** Strength `lambda` of the regularization. */
   regularizationWeight: Tensor
+  /** Linear operator `B` of the regularization term. */
   regularizationOp: LinearOperator
 
+  /** Use `create`, which also sets up the operators. */
   protected constructor(options: RegularizedIterativeSENSEReconstructionOptions) {
     super(options)
     const { nIterations = 5, regularizationData, regularizationWeight = 0, regularizationOp } = options
@@ -45,7 +69,12 @@ export class RegularizedIterativeSENSEReconstruction extends DirectReconstructio
     this.regularizationOp = regularizationOp ?? new IdentityOp()
   }
 
-  /** Reconstruct `kdata`. */
+  /**
+   * Apply the reconstruction.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The reconstructed image.
+   */
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       const regularized = !(await item(() => this.regularizationWeight.eq(0).all()))

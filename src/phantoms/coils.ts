@@ -3,6 +3,7 @@ import type { SpatialDimension } from '../data/SpatialDimension.ts'
 import type { Tensor } from '../tensor/index.ts'
 import { arange, atan2, polar, tidy } from '../tensor/index.ts'
 
+/** Options of `birdcage2d`. */
 export interface Birdcage2dOptions {
   /** Radius of the birdcage relative to the image size. Default 1.5. */
   relativeRadius?: number
@@ -13,7 +14,15 @@ export interface Birdcage2dOptions {
 /**
  * Numerical simulation of 2D birdcage coil sensitivities.
  *
- * Returns the sensitivities with shape `(1, nCoils, 1, imageDimensions.y, imageDimensions.x)`.
+ * The coils are placed equidistantly on an ellipse around the image, with half axes of `relativeRadius` times
+ * the image size. The magnitude of a sensitivity is the inverse distance to its coil, the phase the angle
+ * towards it.
+ *
+ * @param nCoils - Number of coil elements.
+ * @param imageDimensions - Number of voxels in the image. This is a 2D simulation, so the output has
+ *   `imageDimensions.x` and `imageDimensions.y` voxels and a singleton z dimension.
+ * @param options - See {@link Birdcage2dOptions}.
+ * @returns Complex sensitivities of shape `(1, nCoils, 1, imageDimensions.y, imageDimensions.x)`.
  *
  * This function is strongly inspired by the ISMRMRD Python tools (https://github.com/ismrmrd/ismrmrd-python-tools).
  * The associated license information can be found at the end of this file.

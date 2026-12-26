@@ -9,18 +9,23 @@ import { SpatialDimension } from './SpatialDimension.ts'
 
 /** Order of the vector components. Quaternions are stored as (z, y, x, w). */
 const AXIS_ORDER = 'zyx'
+/** Order of the quaternion components. */
 const QUAT_AXIS_ORDER = `${AXIS_ORDER}w`
 
 /** How improper rotations are represented: not at all, or as a rotation combined with a reflection or an inversion. */
 export type Improper = 'ignore' | 'reflection' | 'inversion'
+/** A boolean, or boolean values as tensor or host data. */
 type BoolLike = boolean | TensorLike
 
+/** The value as boolean tensor. */
 const asBool = (value: BoolLike): Tensor => tensor(value as TensorLike, { dtype: typeof value === 'boolean' ? 'bool' : undefined }).cast('bool')
+/** The value as float32 tensor; throws if it is complex. */
 const asFloat = (value: TensorLike, name: string): Tensor => {
   const x = tensor(value)
   if (x.dtype === 'complex64') throw new Error(`${name} should be real numbers`)
   return x.cast('float32')
 }
+/** The three vector components (z, y, x) of quaternions `(..., 4)`. */
 const vectorPart = (quaternion: Tensor): Tensor => quaternion.index('...', [0, 3])
 /** The values of host data in groups of `size`, nothing for a tensor: its values are not available synchronously. */
 function hostGroups(value: TensorLike, size: number): number[][] {
@@ -53,6 +58,7 @@ function canonicalQuaternion(quaternion: Tensor): Tensor {
   return where(w.lt(0).logicalOr(xNegative).unsqueeze(-1), quaternion.neg(), quaternion)
 }
 
+/** Unit quaternions `(..., 4)` of proper rotation matrices `(..., 3, 3)`. */
 function matrixToQuaternion(matrix: Tensor): Tensor {
   if (matrix.shape.at(-2) !== 3 || matrix.shape.at(-1) !== 3) throw new Error(`Invalid rotation matrix shape [${matrix.shape}].`)
   const batchShape = matrix.shape.slice(0, -2)
@@ -84,6 +90,7 @@ function makeElementaryQuat(axis: string, angle: Tensor): Tensor {
   return stack(components, -1)
 }
 
+/** Rotation matrices `(..., 3, 3)` of unit quaternions `(..., 4)`. */
 function quaternionToMatrix(quaternion: Tensor): Tensor {
   const [q, r, s, w] = quaternion.unbind(-1)
   const [qq, rr, ss, ww] = [q, r, s, w].map((v) => v.square())
@@ -98,6 +105,7 @@ function quaternionToMatrix(quaternion: Tensor): Tensor {
   ).reshape([...quaternion.shape.slice(0, -1), 3, 3])
 }
 
+/** Unit axes `(..., 3)` and angles `(...)` in [0, pi] of quaternions `(..., 4)`. The axis of the identity is NaN. */
 function quaternionToAxisAngle(quaternion: Tensor): [axis: Tensor, angle: Tensor] {
   const canonical = canonicalQuaternion(quaternion)
   const vector = vectorPart(canonical)
@@ -112,6 +120,7 @@ function reflectQuaternion(quaternion: Tensor, reflection: Tensor): Tensor {
   return where(reflection.unsqueeze(-1), cat([half.sin().mul(axis), half.cos()], -1), quaternion)
 }
 
+/** Euler angles `(..., 3)` in radians of quaternions `(..., 4)` for the three axes `sequence`. */
 function quaternionToEuler(quaternion: Tensor, sequence: string, extrinsic: boolean): Tensor {
   const seq = extrinsic ? sequence : [...sequence].reverse().join('')
   let [q, r, s] = [...seq].map((axis) => QUAT_AXIS_ORDER.indexOf(axis))
@@ -163,7 +172,10 @@ function axisAngleToMatrix(axis: Tensor, angle: Tensor): Tensor {
   ).reshape([...angle.shape, 3, 3])
 }
 
-/** Matrix that best aligns the vectors `b` `(n, 3)` with `a` `(n, 3)`, the root sum of squared distances, and the sensitivity matrix. */
+/**
+ * Matrix that best aligns the vectors `b` `(n, 3)` with `a` `(n, 3)`, the root sum of squared distances, and the
+ * sensitivity matrix.
+ */
 function alignVectors(a: Tensor, b: Tensor, weights: Tensor, w: number[], returnSensitivity: boolean, allowImproper: boolean): [Tensor, Tensor, Tensor?] {
   const n = a.shape[0]
   const same = (x: Shape, y: Shape): boolean => x.length === y.length && x.every((size, d) => size === y[d])
@@ -207,6 +219,7 @@ function alignVectors(a: Tensor, b: Tensor, weights: Tensor, w: number[], return
   return [rotOptimal, rssd, sensitivity]
 }
 
+/** Check a sequence of Euler axes and return it in lower case and whether it is intrinsic (upper case). */
 function parseSequence(seq: string, minAxes: number): { axes: string; intrinsic: boolean } {
   if (seq.length < minAxes || seq.length > 3) throw new Error(`Expected axis specification of ${minAxes} to 3 characters, got ${seq}`)
   const intrinsic = /^[XYZ]{1,3}$/.test(seq)
@@ -215,6 +228,7 @@ function parseSequence(seq: string, minAxes: number): { axes: string; intrinsic:
   return { axes: seq.toLowerCase(), intrinsic }
 }
 
+/** Options of the constructor of `Rotation`. */
 export interface RotationOptions {
   /** Normalize the quaternions to unit norm. Default true. */
   normalize?: boolean
@@ -242,6 +256,13 @@ export class Rotation {
   /** Whether this is a single rotation without batch dimensions. */
   readonly single: boolean
 
+  /**
+   * @param quaternions - Quaternions of shape `(..., 4)` in the order (z, y, x, w).
+   * @param options - See {@link RotationOptions}. `inversion` and `reflection` broadcast with the batch shape of
+   *   the quaternions. A rotation with both an inversion and a reflection is a proper rotation.
+   * @throws If the last dimension is not 4, the quaternions are complex, or with `normalize` a quaternion given
+   *   as host data has zero norm.
+   */
   constructor(quaternions: TensorLike, options: RotationOptions = {}) {
     const { normalize = true, inversion = false, reflection = false } = options
     let q = asFloat(quaternions, 'quaternions')
@@ -291,13 +312,21 @@ export class Rotation {
     return this.quaternions.shape.slice(0, -1)
   }
 
-  /** Size of the first batch dimension. */
+  /** Size of the first batch dimension. Throws for a single rotation. */
   get length(): number {
     if (this.single) throw new Error('Single rotation has no length.')
     return this.shape[0]
   }
 
-  /** Create from quaternions `(..., 4)` in the order (z, y, x, w), which are normalized. */
+  /**
+   * Create from quaternions, which are normalized to unit norm.
+   *
+   * @param quaternions - Quaternions of shape `(..., 4)` in the order (z, y, x, w).
+   * @param options.inversion - If the rotation is followed by an inversion of the coordinate system.
+   * @param options.reflection - If the rotation is followed by a reflection through the plane perpendicular to
+   *   its axis.
+   * @returns The rotations.
+   */
   static fromQuat(quaternions: TensorLike, options: Omit<RotationOptions, 'normalize'> = {}): Rotation {
     return new Rotation(quaternions, { ...options, normalize: true })
   }
@@ -306,7 +335,13 @@ export class Rotation {
    * Create from rotation matrices `(..., 3, 3)`.
    *
    * Matrices with negative determinant give improper rotations. With `allowImproper = false` they are rejected if
-   * given as host data; the determinant of a tensor is not checked and the matrix taken as proper.
+   * given as host data; the determinant of a tensor is not checked and the matrix taken as proper. Matrices
+   * that are not orthogonal are not corrected.
+   *
+   * @param matrix - Rotation matrices of shape `(..., 3, 3)`, acting on vectors in the order (z, y, x).
+   * @param allowImproper - Accept matrices with negative determinant. Default `true`.
+   * @returns The rotations.
+   * @throws If the shape is not `(..., 3, 3)`, or an improper matrix is given as host data and not allowed.
    */
   static fromMatrix(matrix: TensorLike, allowImproper = true): Rotation {
     const m = asFloat(matrix, 'matrix')
@@ -321,7 +356,15 @@ export class Rotation {
     return new Rotation(matrixToQuaternion(proper), { inversion: improper })
   }
 
-  /** Create from three basis vectors given as `SpatialDimension`. They are the columns of the rotation matrix. */
+  /**
+   * Create from three basis vectors, which are the columns of the rotation matrix.
+   *
+   * @param b1 - First basis vector, e.g. the slice direction.
+   * @param b2 - Second basis vector, e.g. the phase encoding direction.
+   * @param b3 - Third basis vector, e.g. the readout direction.
+   * @param allowImproper - Accept a left handed basis as improper rotation. Default `true`.
+   * @returns The rotations, with the broadcasted shape of the components as batch shape.
+   */
   static fromDirections(
     b1: SpatialDimension<Tensor | number>,
     b2: SpatialDimension<Tensor | number>,
@@ -332,7 +375,11 @@ export class Rotation {
     return Rotation.fromMatrix(stack(broadcastTensors(...vectors), -1), allowImproper)
   }
 
-  /** The basis vectors of the rotated coordinate system, i.e. the columns of the rotation matrix. */
+  /**
+   * The basis vectors of the rotated coordinate system, i.e. the columns of the rotation matrix.
+   *
+   * @returns The three basis vectors, with components of the batch shape.
+   */
   asDirections(): [SpatialDimension<Tensor>, SpatialDimension<Tensor>, SpatialDimension<Tensor>] {
     const matrix = this.asMatrix()
     const direction = (k: number): SpatialDimension<Tensor> => {
@@ -347,6 +394,12 @@ export class Rotation {
    * Create from rotation vectors `(..., 3)`: the direction is the axis, the norm the angle of the rotation.
    *
    * With `reflection` the rotation is followed by a reflection through the plane perpendicular to the axis.
+   *
+   * @param rotvec - Rotation vectors of shape `(..., 3)` in the order (z, y, x).
+   * @param options.degrees - The norm is in degree instead of radian. Default `false`.
+   * @param options.reflection - If the rotation is followed by a reflection.
+   * @param options.inversion - If the rotation is followed by an inversion of the coordinate system.
+   * @returns The rotations.
    */
   static fromRotvec(rotvec: TensorLike, options: { degrees?: boolean; reflection?: BoolLike; inversion?: BoolLike } = {}): Rotation {
     const { degrees = false, reflection = false } = options
@@ -369,6 +422,15 @@ export class Rotation {
    * Create from Euler angles `(..., n)` for a sequence `seq` of `n` up to three axes.
    *
    * Lower case axes (`'xyz'`) are extrinsic rotations, upper case axes (`'XYZ'`) intrinsic ones.
+   *
+   * @param seq - One to three axes, all lower or all upper case. Consecutive axes have to differ.
+   * @param angles - Euler angles of shape `(..., n)`, or `(...)` for a single axis, in radian.
+   * @param options.degrees - The angles are in degree. Default `false`.
+   * @param options.inversion - If the rotation is followed by an inversion of the coordinate system.
+   * @param options.reflection - If the rotation is followed by a reflection through the plane perpendicular to
+   *   its axis.
+   * @returns The rotations.
+   * @throws If the sequence is invalid or does not match the number of angles.
    */
   static fromEuler(seq: string, angles: TensorLike, options: { degrees?: boolean; inversion?: BoolLike; reflection?: BoolLike } = {}): Rotation {
     const { degrees = false, inversion = false, reflection = false } = options
@@ -389,6 +451,13 @@ export class Rotation {
    *
    * `improper` selects how improper rotations are represented. For `'reflection'` and `'inversion'` the result
    * is `[quaternions, isImproper]`.
+   *
+   * @param options.canonical - Return the quaternion with positive w of the two that describe a rotation.
+   *   Default `false`.
+   * @param options.improper - `'ignore'` (default) returns the quaternions of the rotation without the inversion.
+   *   `'inversion'` returns them together with the improper flags. `'reflection'` returns the quaternions of the
+   *   rotation that gives the improper rotation when followed by a reflection, with the improper flags.
+   * @returns The quaternions, or the quaternions and the boolean flags of shape `(...)`.
    */
   asQuat(options?: { canonical?: boolean; improper?: 'ignore' }): Tensor
   asQuat(options: { canonical?: boolean; improper: 'reflection' | 'inversion' }): [Tensor, Tensor]
@@ -409,7 +478,13 @@ export class Rotation {
     return this.single ? matrix.select(0, 0) : matrix
   }
 
-  /** The rotation vectors `(..., 3)`, and the improper flags if `improper` is not `'ignore'`. */
+  /**
+   * The rotation vectors `(..., 3)` in the order (z, y, x): the direction is the axis, the norm the angle.
+   *
+   * @param options.degrees - Return the norm in degree. Default `false`.
+   * @param options.improper - How improper rotations are represented, see `asQuat`. Default `'ignore'`.
+   * @returns The rotation vectors, and the improper flags if `improper` is not `'ignore'`.
+   */
   asRotvec(options?: { degrees?: boolean; improper?: 'ignore' }): Tensor
   asRotvec(options: { degrees?: boolean; improper: 'reflection' | 'inversion' }): [Tensor, Tensor]
   asRotvec(options: { degrees?: boolean; improper?: Improper } = {}): Tensor | [Tensor, Tensor] {
@@ -421,7 +496,14 @@ export class Rotation {
     return improper === 'ignore' ? rotvec : [rotvec, isImproper]
   }
 
-  /** The Euler angles `(..., 3)` for the three axes `seq`, and the improper flags if `improper` is not `'ignore'`. */
+  /**
+   * The Euler angles `(..., 3)` for a sequence of three axes.
+   *
+   * @param seq - Three axes: lower case for extrinsic, upper case for intrinsic rotations.
+   * @param options.degrees - Return the angles in degree. Default `false`.
+   * @param options.improper - How improper rotations are represented, see `asQuat`. Default `'ignore'`.
+   * @returns The angles, and the improper flags if `improper` is not `'ignore'`.
+   */
   asEuler(seq: string, options?: { degrees?: boolean; improper?: 'ignore' }): Tensor
   asEuler(seq: string, options: { degrees?: boolean; improper: 'reflection' | 'inversion' }): [Tensor, Tensor]
   asEuler(seq: string, options: { degrees?: boolean; improper?: Improper } = {}): Tensor | [Tensor, Tensor] {
@@ -435,7 +517,13 @@ export class Rotation {
     return isImproper ? [angles, isImproper] : angles
   }
 
-  /** Join with other rotations along the batch dimension `dim`. */
+  /**
+   * Join with other rotations along a batch dimension.
+   *
+   * @param others - Rotations with the same batch shape except along `dim`.
+   * @param dim - Batch dimension along which the rotations are joined. Default 0.
+   * @returns The joined rotations.
+   */
   concatenate(others: Rotation[], dim = 0): this {
     const rotations = [this as Rotation, ...others]
     const d = normalizeIndex(this.quaternions.rank - 1, dim)
@@ -454,7 +542,12 @@ export class Rotation {
    * Apply the rotation to vectors `(..., 3)` in the order (z, y, x), or to a `SpatialDimension`.
    *
    * The batch shape of the rotation broadcasts with that of the vectors. With `inverse` the inverse rotation is
-   * applied.
+   * applied. Improper rotations invert the rotated vectors.
+   *
+   * @param vectors - Vectors of shape `(..., 3)`, or a `SpatialDimension` of tensors or numbers.
+   * @param inverse - Apply the inverse rotation. Default `false`.
+   * @returns The rotated vectors, of the same kind as the input.
+   * @throws If the last dimension of a tensor of vectors is not 3.
    */
   forward(vectors: TensorLike, inverse?: boolean): Tensor
   forward(vectors: SpatialDimension<Tensor | number>, inverse?: boolean): SpatialDimension<Tensor>
@@ -476,6 +569,12 @@ export class Rotation {
    *
    * `num` is the batch shape or the number of rotations; a single rotation if not given. `improper` makes all
    * rotations improper, or with `'random'` each with probability one half.
+   *
+   * @param num - Number of rotations or batch shape.
+   * @param options.generator - Random number generator.
+   * @param options.seed - Seed, used if no generator is given.
+   * @param options.improper - Which rotations are improper. Default `false`.
+   * @returns The rotations.
    */
   static random(num?: number | Shape, options: { generator?: Generator; seed?: number; improper?: boolean | 'random' } = {}): Rotation {
     const rng = options.generator ?? new Generator(options.seed ?? Math.floor(Math.random() * 2 ** 32))
@@ -486,7 +585,12 @@ export class Rotation {
     return new Rotation(sample, { inversion })
   }
 
-  /** Compose with `other`: the result first applies `other`, then this rotation. */
+  /**
+   * Compose with `other`: the result first applies `other`, then this rotation.
+   *
+   * @param other - Rotations whose batch shape broadcasts with the batch shape of this.
+   * @returns The composition, improper if exactly one of the two is.
+   */
   matmul(other: Rotation): Rotation {
     let quaternions = composeQuaternions(this.quaternions, other.quaternions)
     let improper = this.isImproper.ne(other.isImproper)
@@ -498,6 +602,9 @@ export class Rotation {
    * Compose the rotation with itself `n` times. Non-integer `n` scales the rotation angle.
    *
    * The result of an improper rotation contains the inversion if `n` is an odd integer.
+   *
+   * @param n - Exponent. 0 gives the identity, -1 the inverse.
+   * @returns The rotations to the power of `n`.
    */
   pow(n: number): Rotation {
     if (n === 0) return Rotation.identity(this.single ? undefined : this.shape)
@@ -529,7 +636,14 @@ export class Rotation {
     return this.single ? angles.select(0, 0) : angles
   }
 
-  /** Whether the rotations differ by an angle of less than `atol` and agree in being improper. A boolean tensor. */
+  /**
+   * Whether the rotations differ by an angle of less than `atol` and agree in being improper.
+   *
+   * @param other - Rotations to compare with.
+   * @param atol - Largest angle up to which rotations count as equal, in radian or with `degrees` in degree.
+   * @param degrees - `atol` is in degree. Default `false`.
+   * @returns Boolean tensor of the broadcasted batch shape.
+   */
   approxEqual(other: Rotation, atol = 1e-6, degrees = false): Tensor {
     const angles = this.matmul(other.inv()).magnitude()
     const equal = angles.lt(degrees ? (atol * Math.PI) / 180 : atol).logicalAnd(this.isImproper.eq(other.isImproper))
@@ -576,7 +690,13 @@ export class Rotation {
     return this.applyBatch((x) => indexer.apply(x))
   }
 
-  /** Collapse batch dimensions along which the rotations repeat to singletons. Reads values back. */
+  /**
+   * Collapse batch dimensions along which the rotations repeat to singletons. Reads values back.
+   *
+   * @param tol - Quaternion components that differ by at most this count as equal.
+   * @param dims - Batch dimensions that are considered, by default all.
+   * @returns The reduced rotations.
+   */
   async reduceRepeats(tol = 1e-6, dims?: readonly number[]): Promise<this> {
     const rank = this.quaternions.rank
     let quaternionDims = this.quaternions.shape.slice(0, -1).map((_, d) => d)
@@ -590,6 +710,7 @@ export class Rotation {
     return this.applyBatch((x) => broadcastedRearrange(x, pattern, { broadcastedShape, reduceViews: true, sizes }))
   }
 
+  /** The component `axis` of the quaternions, with the batch shape. */
   private component(axis: string): Tensor {
     const values = this.quaternions.select(-1, QUAT_AXIS_ORDER.indexOf(axis))
     return this.single ? values.select(0, 0) : values
@@ -600,14 +721,17 @@ export class Rotation {
     return this.component('x')
   }
 
+  /** The y component of the quaternions. */
   get quaternionY(): Tensor {
     return this.component('y')
   }
 
+  /** The z component of the quaternions. */
   get quaternionZ(): Tensor {
     return this.component('z')
   }
 
+  /** The w (real) component of the quaternions. */
   get quaternionW(): Tensor {
     return this.component('w')
   }
@@ -625,6 +749,15 @@ export class Rotation {
    * weight may be infinite: its vector pair is aligned exactly and the others as well as possible. Returns the
    * rotation, the root of the weighted sum of squared distances, and with `returnSensitivity` the sensitivity
    * matrix. Reads values back.
+   *
+   * @param a - Vectors in the target frame, shape `(n, 3)` or `(3)`.
+   * @param b - Vectors in the initial frame, of the same shape.
+   * @param options.weights - Relative importance of the vector pairs, shape `(n)`. Default: equal weights.
+   * @param options.returnSensitivity - Also return the sensitivity matrix `(3, 3)` of the estimated rotation.
+   *   Default `false`.
+   * @param options.allowImproper - Allow an improper rotation as result. Default `false`.
+   * @returns The rotation, the distance, and optionally the sensitivity matrix.
+   * @throws If the inputs are batched or a vector has zero length.
    */
   static async alignVectors(
     a: TensorLike,
@@ -645,6 +778,7 @@ export class Rotation {
     })
   }
 
+  /** `Rotation()`, with the batch shape in front if there is one. */
   toString(): string {
     return this.single ? 'Rotation()' : `(${this.shape.join(', ')})-batched Rotation()`
   }
@@ -654,6 +788,11 @@ export class Rotation {
    *
    * It minimizes the weighted sum of squared distances to the rotations; `weights` broadcast to the batch shape.
    * The mean is improper if the weighted majority of the rotations is.
+   *
+   * @param options.weights - Relative importance of the rotations. Default: equal weights.
+   * @param options.dims - Batch dimensions over which the mean is taken. Default: all.
+   * @param options.keepdim - Keep the dimensions of the mean as singletons. Default `false`.
+   * @returns The mean rotations.
    */
   mean(options: { weights?: TensorLike; dims?: number | readonly number[]; keepdim?: boolean } = {}): Rotation {
     if (this.single) return Rotation.raw(this.quaternions, this.isImproper, true)

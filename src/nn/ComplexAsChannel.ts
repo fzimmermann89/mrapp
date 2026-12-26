@@ -4,6 +4,7 @@ import { rearrange } from '../utils/rearrange.ts'
 
 /** A network on real tensors, as `OnnxModel`. */
 export interface Module {
+  /** Apply the network to real tensors and return its outputs. */
   forward(...x: Tensor[]): Tensor[] | Promise<Tensor[]>
 }
 
@@ -13,18 +14,30 @@ export interface Module {
  * Real and imaginary part of each complex input `(batch, channel, *spatial)` become channels,
  * `(batch, 2 * channel, *spatial)`, before the wrapped module is applied; real inputs are passed on unchanged.
  * With `convertBack` the first output of the module, which then needs an even number of channels, is converted
- * back to a complex tensor.
+ * back to a complex tensor. Further outputs of the module are dropped.
  */
 export class ComplexAsChannel {
+  /** The wrapped network. */
   readonly module: Module
+  /** Whether the output of the network is converted back to a complex tensor. */
   readonly convertBack: boolean
 
+  /**
+   * @param module - The network to wrap, e.g. an `OnnxModel`.
+   * @param convertBack - Convert the output of the network back to a complex tensor. Default `true`.
+   */
   constructor(module: Module, convertBack = true) {
     this.module = module
     this.convertBack = convertBack
   }
 
-  /** Apply the module. */
+  /**
+   * Apply the module.
+   *
+   * @param x - Inputs of the network. Complex inputs have shape `(batch, channel, *spatial)`.
+   * @returns The first output of the network: complex of shape `(batch, channel / 2, *spatial)` with
+   *   `convertBack`, otherwise as returned by the network.
+   */
   async forward(...x: Tensor[]): Promise<Tensor> {
     const real = tidy(() => x.map((c) => (isComplex(c.dtype) ? rearrange(c.viewAsReal(), 'batch channel ... complex -> batch (channel complex) ...') : c)))
     let outputs: Tensor[]

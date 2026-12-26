@@ -1,7 +1,10 @@
 import { defineKernels, kernelHead, run } from '../backend/device.ts'
 import { META_INPUTS, Tensor, stridedMeta, stridedPositions } from '../tensor/index.ts'
 
-/** Rational approximations for small and asymptotic expansions for large arguments, with an error below 3e-6. */
+/**
+ * WGSL function of the Bessel function: rational approximations for small and asymptotic expansions for large
+ * arguments, with an error below 3e-6.
+ */
 const BESSEL_J1 = `
 fn besselJ1(x: f32) -> f32 {
   let ax = abs(x);
@@ -19,6 +22,7 @@ fn besselJ1(x: f32) -> f32 {
   return sign(x) * sqrt(0.636619772 / ax) * (cos(xx) * p - z * sin(xx) * q);
 }`
 
+/** Kernel that applies the Bessel function to each element. */
 const kernel = defineKernels(
   'besselJ1',
   [[]],
@@ -30,7 +34,12 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<f32>;
 }`,
 )
 
-/** Bessel function of the first kind of order one of a real tensor. Not differentiable. */
+/**
+ * Bessel function of the first kind of order one, element-wise. Not differentiable.
+ *
+ * @param x - Real tensor, which is cast to float32.
+ * @returns `J1(x)` as float32 tensor of the same shape, with an absolute error below 3e-6.
+ */
 export function besselJ1(x: Tensor): Tensor {
   const input = x.cast('float32')
   const out = Tensor.empty(input.shape, 'float32')

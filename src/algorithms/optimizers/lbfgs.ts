@@ -5,25 +5,35 @@ import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 import { evaluate, flattenParameters } from './parameters.ts'
 import type { Objective } from './parameters.ts'
 
+/** Status that {@link lbfgs} passes to its callback. `iterationNumber` starts at one. */
 export interface LBFGSStatus extends OptimizerStatus {
-  /** Value of the objective. */
+  /** Value of the objective at the current solution, a scalar. */
   residual: Tensor
 }
 
+/** Options of {@link lbfgs}. */
 export interface LBFGSOptions {
+  /** Learning rate. This should usually be left at the default of 1 if a line search is used. */
   learningRate?: number
+  /** Maximum number of iterations. Default 100. */
   maxIterations?: number
-  /** Maximum number of evaluations of the objective, by default 100. `null` allows `maxIterations * 5 / 4`. */
+  /**
+   * Maximum number of evaluations of `f` in total, including those of the line search. Default 100. `null` allows
+   * `maxIterations * 5 / 4`.
+   */
   maxEvaluations?: number | null
-  /** Stop if the largest absolute gradient entry is below this value. */
+  /** Termination tolerance on first order optimality: stop if the largest absolute gradient entry is at most this. Default 1e-7. */
   toleranceGrad?: number
-  /** Stop if the objective or the parameters change by less than this value. */
+  /** Termination tolerance on the change of the function value and of the parameters. Default 1e-9. */
   toleranceChange?: number
-  /** Number of past updates used for the approximation of the Hessian. */
+  /** Number of past updates used for the approximation of the inverse Hessian. Default 10. */
   historySize?: number
-  /** Line search, `null` for a fixed step. */
+  /** Line search algorithm: `'strongWolfe'` (default), or `null` for a constant step size. */
   lineSearch?: 'strongWolfe' | null
-  /** Called once per iteration. The tensors of the status are freed after the call: copy what is to be kept. */
+  /**
+   * Called after each iteration, not within the line search. If it returns `false`, the algorithm stops at that
+   * iteration. The tensors of the status are freed after the call: copy what is to be kept.
+   */
   callback?: OptimizerCallback<LBFGSStatus>
 }
 
@@ -134,10 +144,44 @@ async function strongWolfe(
 }
 
 /**
- * Minimise the scalar function `f` with the limited memory BFGS method, following `torch.optim.LBFGS`.
+ * LBFGS for (non-linear) minimization problems.
  *
- * Complex parameters are treated as pairs of real parameters. The callback is called after each iteration with
- * the accepted point, not for the trial points of the line search; if it returns `false` the algorithm stops there.
+ * The limited-memory Broyden-Fletcher-Goldfarb-Shanno (LBFGS) algorithm is a quasi-Newton method for
+ * `min_theta f(theta)` that approximates the inverse Hessian from a limited memory of past gradients and updates.
+ * It is well suited for high-dimensional problems and uses curvature information for faster convergence than
+ * first-order methods such as {@link adam}.
+ *
+ * The parameter update rule is `theta_{k+1} = theta_k - alpha_k H_k grad f(theta_k)`, where `H_k` is the
+ * limited-memory approximation of the inverse Hessian and `alpha_k` the step size found by the line search. The
+ * algorithm performs the following steps:
+ *
+ * 1. Compute the gradient of the objective function.
+ * 2. Approximate the product of the inverse Hessian `H_k` with the gradient from the stored gradients and updates.
+ * 3. Perform a line search for the step size `alpha_k` (strong Wolfe conditions), or use the learning rate.
+ * 4. Update the parameters.
+ * 5. Store the latest gradient and update.
+ *
+ * The implementation follows `torch.optim.LBFGS`. Complex parameters are treated as pairs of real parameters.
+ *
+ * The algorithm stops after `maxIterations` iterations or `maxEvaluations` evaluations of `f`, if the largest
+ * absolute gradient entry is at most `toleranceGrad`, if the directional derivative along the search direction is
+ * above `-toleranceChange`, if the largest entry of the update or the change of the objective is below
+ * `toleranceChange`, or if the callback returns `false`.
+ *
+ * For more information, see [WIKI], [NOC1980] and [LIU1989].
+ *
+ * References:
+ * - [NOC1980] Nocedal J (1980) Updating quasi-Newton matrices with limited storage. Mathematics of Computation
+ *   35(151), 773-782. https://doi.org/10.1090/S0025-5718-1980-0572855-7
+ * - [LIU1989] Liu DC, Nocedal J (1989) On the limited memory BFGS method for large scale optimization.
+ *   Mathematical Programming 45(1-3), 503-528. https://doi.org/10.1007/BF01589116
+ * - [WIKI] https://en.wikipedia.org/wiki/Limited-memory_BFGS
+ *
+ * @param f - Scalar function to be minimized.
+ * @param initialParameters - Parameters to start from. They are not changed; the optimization works on a copy.
+ * @param options - See {@link LBFGSOptions}.
+ * @returns The optimized parameters, with the shapes of `initialParameters`. Real parameters are float32.
+ * @throws If the objective is not finite at a point that is evaluated.
  */
 export async function lbfgs(f: Objective, initialParameters: Tensor[], options: LBFGSOptions = {}): Promise<Tensor[]> {
   const { learningRate = 1, maxIterations = 100, toleranceGrad = 1e-7, toleranceChange = 1e-9, historySize = 10 } = options

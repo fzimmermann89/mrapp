@@ -12,17 +12,23 @@ import type { Tensor } from '../../tensor/index.ts'
 import { csmWalsh, Reconstruction } from './Reconstruction.ts'
 import type { CsmCalculation, DcfMethod } from './Reconstruction.ts'
 
+/** Options of `DirectReconstruction.create`, shared by the reconstructions derived from it. */
 export interface DirectReconstructionOptions {
-  /** Data from which the Fourier operator, the density compensation and the sensitivity maps are set up if they are not given. */
+  /**
+   * K-space data from which the Fourier operator, the density compensation and the sensitivity maps are set up if
+   * they are not given.
+   */
   kdata?: KData
-  /** Fourier operator. By default set up from `kdata`. */
+  /** Fourier operator used for the reconstruction. By default set up from `kdata`. */
   fourierOp?: LinearOperator
   /**
-   * Sensitivity maps for the coil combination, or a function that calculates them from the coil images of a
-   * direct reconstruction of `kdata`. `null` returns the images of each coil. By default Walsh's method.
+   * Sensitivity maps for the coil combination. With `null` no coil combination is carried out, i.e. the images of
+   * each coil are returned. With a function, coil images are reconstructed with the adjoint of the Fourier
+   * operator, including the density compensation, and the maps are calculated from them by the function; this
+   * needs `kdata`. See `CsmData` for examples, e.g. `CsmData.fromIDataInati`. By default Walsh's method.
    */
   csm?: CsmCalculation | CsmData | SensitivityOp | null
-  /** Noise used for prewhitening. */
+  /** Noise used for prewhitening. By default no prewhitening is performed. */
   noise?: KNoise
   /**
    * Density compensation. With `'voronoi'` or `'pipe'` it is calculated from the trajectory of `kdata` with that
@@ -33,11 +39,17 @@ export interface DirectReconstructionOptions {
 }
 
 /**
- * Direct reconstruction by the density compensated adjoint of the acquisition operator.
+ * Direct reconstruction by the adjoint Fourier transform.
  *
+ * A direct reconstruction uses the adjoint of the acquisition operator and a density compensation to obtain the
+ * complex valued images from k-space data, see `Reconstruction.directReconstruction`. Unless `csm` is `null`, a
+ * single coil-combined image is reconstructed.
+ *
+ * Instances are made with `await DirectReconstruction.create(options)`, because the setup reads the trajectory.
  * `O` are the options that `create` of a subclass takes.
  */
 export class DirectReconstruction<O extends DirectReconstructionOptions = DirectReconstructionOptions> extends Reconstruction {
+  /** Use `create`, which also sets up the operators. */
   protected constructor(_options: O) {
     super()
   }
@@ -45,7 +57,12 @@ export class DirectReconstruction<O extends DirectReconstructionOptions = Direct
   /**
    * Create the reconstruction and set up its Fourier operator, density compensation and sensitivity maps.
    *
-   * Throws if neither `kdata` nor `fourierOp` are given, or if the maps are to be calculated without `kdata`.
+   * Called on a subclass, it creates an instance of that subclass from the options of the subclass.
+   *
+   * @param options - See {@link DirectReconstructionOptions} and the options of the subclass.
+   * @returns The reconstruction.
+   * @throws If neither `kdata` nor `fourierOp` is given, or if the sensitivity maps are to be calculated but
+   *   `kdata` is not given.
    */
   static async create<T extends DirectReconstruction<DirectReconstructionOptions>>(this: { prototype: T }, options: T extends DirectReconstruction<infer O> ? O : never): Promise<T> {
     const reconstruction = new (this as unknown as new (options: unknown) => T)(options)
@@ -53,7 +70,7 @@ export class DirectReconstruction<O extends DirectReconstructionOptions = Direct
     return reconstruction
   }
 
-  /** Set up the operators. */
+  /** Set up Fourier operator, density compensation, noise and sensitivity maps from the options. */
   protected async setup(options: O): Promise<void> {
     const { kdata, fourierOp, csm, noise, dcf } = options
     if (fourierOp === undefined) {
@@ -79,14 +96,31 @@ export class DirectReconstruction<O extends DirectReconstructionOptions = Direct
     }
   }
 
-  /** The direct reconstruction of `kdata`. */
+  /**
+   * Apply the reconstruction.
+   *
+   * @param kdata - K-space data to reconstruct.
+   * @returns The reconstructed image.
+   */
   forward(kdata: KData): Promise<IData> {
     return this.directReconstruction(kdata)
   }
 
   /**
-   * Initial image for an iterative reconstruction: the density compensated adjoint reconstruction `u`, scaled
-   * by `<u, u> / <A^H W A u, u>`, or zeros if there is no density compensation.
+   * Initial image for an iterative reconstruction.
+   *
+   * With a density compensation `W` this is the density compensated adjoint reconstruction `u = A^H W y`, scaled
+   * by `<u, u> / <A^H W A u, u>` with inner products over each volume [FESSLER2010]. Without density compensation
+   * it is zero.
+   *
+   * References:
+   * - [FESSLER2010] Fessler JA, Noll DC: Iterative Reconstruction Methods for Non-Cartesian MRI.
+   *   https://ece-classes.usc.edu/ee591/library/Fessler-Iterative%20Reconstruction.pdf
+   *
+   * @param acquisitionModel - Acquisition model `A`.
+   * @param data - K-space data `y`.
+   * @param rightHandSide - `A^H y`, if already computed. Only its shape and dtype are used.
+   * @returns The initial image.
    */
   protected iterativeInitialValue(acquisitionModel: LinearOperator, data: Tensor, rightHandSide?: Tensor): Tensor {
     if (this.dcfOp === null) {

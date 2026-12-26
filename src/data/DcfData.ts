@@ -55,22 +55,37 @@ async function separableDcf(traj: KTrajectory, dcfFunction: (k: Tensor, directio
   })
 }
 
-/** Density compensation data. */
+/**
+ * Density compensation data.
+ *
+ * The values weight each k-space sample by the k-space volume it represents, which compensates for the varying
+ * sampling density of a non-Cartesian trajectory in an adjoint reconstruction.
+ */
 export class DcfData extends Dataclass {
-  /** Density compensation values with shape `(*other, coils, k2, k1, k0)`. */
+  /**
+   * Real density compensation values with shape `(*other, coils, k2, k1, k0)`. The values calculated from a
+   * trajectory have a singleton coil dimension and broadcast over the coils of the data.
+   */
   data: Tensor
 
+  /**
+   * @param data - Density compensation values, shape `(*other, coils, k2, k1, k0)`.
+   */
   constructor(data: Tensor) {
     super()
     this.data = data
   }
 
   /**
-   * Density compensation of a trajectory with the Voronoi method.
+   * Calculate the density compensation of a trajectory with the Voronoi method.
    *
-   * Directions that are sampled independently of the others are compensated on their own, the others as a 2D or
-   * 3D trajectory, and the weights are multiplied. Cartesian directions are only compensated for repeated samples,
-   * also if they are undersampled. The trajectory can be broadcasted or dense. Computed on the host.
+   * Directions that are sampled independently of the others are compensated on their own, see `dcf1d`, the others
+   * as a 2D or 3D trajectory, see `dcf2d3dVoronoi`, and the weights are multiplied. Cartesian directions are only
+   * compensated for repeated samples, also if they are undersampled. Computed on the host.
+   *
+   * @param traj - Trajectory to calculate the density compensation for. It can be broadcasted or dense.
+   * @returns The density compensation with the shape of the trajectory, `(*other, 1, k2, k1, k0)`, stored with
+   *   singletons along repeated dimensions.
    */
   static async fromTrajVoronoi(traj: KTrajectory): Promise<DcfData> {
     const voronoi = (k: Tensor): Promise<Tensor> => {
@@ -81,12 +96,21 @@ export class DcfData extends Dataclass {
   }
 
   /**
-   * Gridding-based Pipe density compensation of a trajectory in units of the encoded grid, see `dcfPipe`.
+   * Calculate the gridding-based Pipe density compensation of a trajectory.
    *
-   * Leading dimensions of the trajectory are independent geometries; its coil dimension has to be a singleton.
-   * `encodingMatrix` are the encoded matrix sizes. Constant directions are ignored and directions that are
-   * sampled independently are separable factors. Cartesian directions are only compensated for repeated samples,
-   * also if they are undersampled. Singleton sample axes contribute a factor of one. Computed on the host.
+   * See `dcfPipe` for kernel and normalization. Constant coordinate directions are ignored and directions that are
+   * sampled independently are separable factors, including Cartesian readouts in mixed trajectories. Cartesian
+   * directions are only compensated for repeated samples, also if they are undersampled. Singleton sample axes
+   * contribute a factor of one. Computed on the host.
+   *
+   * @param traj - Trajectory in units of the encoded grid, broadcasted or dense. Leading dimensions are independent
+   *   geometries; the coil dimension has to be a singleton.
+   * @param encodingMatrix - Encoded matrix sizes in z, y, x.
+   * @param options.nIterations - Number of Pipe iterations, at least one. Default 10.
+   * @param options.oversampling - Oversampling of the gridding, at least one. Default 2.
+   * @returns The density compensation with the shape of the trajectory, `(*other, 1, k2, k1, k0)`, stored with
+   *   singletons along repeated dimensions.
+   * @throws If the coil dimension of the trajectory is not a singleton or a matrix size is below 1.
    */
   static async fromTrajPipe(traj: KTrajectory, encodingMatrix: SpatialDimension<number>, options: { nIterations?: number; oversampling?: number } = {}): Promise<DcfData> {
     if (traj.shape.at(-4) !== 1) throw new Error('Pipe DCF requires a singleton trajectory coil dimension.')
@@ -95,7 +119,11 @@ export class DcfData extends Dataclass {
     return DcfData.create(await separableDcf(traj, pipe))
   }
 
-  /** The operator that multiplies k-space data with the density compensation values. */
+  /**
+   * Create a density compensation operator.
+   *
+   * @returns The operator that multiplies k-space data `(*other, coils, k2, k1, k0)` with the values.
+   */
   asOperator(): DensityCompensationOp {
     return new DensityCompensationOp(this.data)
   }
