@@ -288,7 +288,7 @@ export class LinearOperatorComposition extends LinearOperator {
    * @returns `operator1(operator2(x))`.
    */
   forward(x: Tensor): Tensor {
-    return this.operator1.forward(this.operator2.forward(x))
+    return tidy(() => this.operator1.forward(this.operator2.forward(x)))
   }
 
   /**
@@ -299,7 +299,7 @@ export class LinearOperatorComposition extends LinearOperator {
    * @returns A tensor of the domain of `operator2`.
    */
   adjoint(y: Tensor): Tensor {
-    return this.operator2.adjoint(this.operator1.adjoint(y))
+    return tidy(() => this.operator2.adjoint(this.operator1.adjoint(y)))
   }
 
   /**
