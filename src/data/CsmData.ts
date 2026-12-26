@@ -84,10 +84,11 @@ export class CsmData extends IData {
   static async fromKDataEspirit(acs: KData, options: EspiritOptions & { calibrationSize?: number | SpatialDimension<number> } = {}): Promise<CsmData> {
     const { calibrationSize, ...espiritOptions } = options
     const { encodingMatrix, reconMatrix, encodingFov, reconFov } = acs.header
-    // the Fourier operator uses the voxel spacing of the encoding grid and a centered crop of the image
+    // the Fourier operator uses the voxel spacing of the encoding grid and a centered crop of the image; scanners
+    // round the field of view, and that of a single slice is its thickness
     const mismatch = reconFov.zyx.some((actual, d) => {
-      const expected = encodingFov.zyx[d] * (reconMatrix.zyx[d] / encodingMatrix.zyx[d])
-      return Math.abs(actual - expected) > 1e-6 * Math.max(Math.abs(actual), Math.abs(expected), 1e-12)
+      const voxel = encodingFov.zyx[d] / encodingMatrix.zyx[d]
+      return Math.abs(actual - voxel * reconMatrix.zyx[d]) > voxel / 2
     })
     if (mismatch || reconMatrix.zyx.some((n, d) => n > encodingMatrix.zyx[d])) {
       throw new Error('ESPIRiT requires reconstruction geometry matching a crop of the encoded image grid.')

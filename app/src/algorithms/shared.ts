@@ -11,9 +11,9 @@ type KData = mr2.data.KData;
 export const common = fields([
   ...preprocessingFields,
   {
-    key: "csm_algorithm", group: "preprocessing", type: "string", title: "Coil sensitivity maps", default: "espirit",
-    enum: ["walsh", "inati", "espirit", "none"], labels: { espirit: "ESPIRiT" },
-    description: "ESPIRiT uses central k-space. Walsh and Inati estimate maps from coil images, which are folded if lines are missing. None keeps coils separate.",
+    key: "csm_algorithm", group: "preprocessing", type: "string", title: "Coil sensitivity maps", default: "auto",
+    enum: ["auto", "walsh", "inati", "espirit", "none"], labels: { auto: "Automatic", espirit: "ESPIRiT" },
+    description: "Automatic is Walsh's method on the fully sampled center of k-space if lines are missing. Walsh and Inati use coil images of all data, which are folded then. ESPIRiT needs a sampled center. None keeps coils separate.",
   },
 ]);
 
@@ -64,18 +64,40 @@ export const cgSolve = fields([
 /** Reports the iterations of an optimizer. */
 export const iterations = (context: Context, stage: string, total: number) => (status: { iterationNumber: number }) => context.progress(stage, status.iterationNumber + 1, total);
 
+/** Distance from the center of k-space to the nearest Cartesian line that is missing in any image, infinite if there is none or for other trajectories. */
+async function missingLineDistance({ header, traj }: KData): Promise<number> {
+  if (!(await traj.typeAlongKzyx()).every((type) => type & mr2.data.TrajType.ONGRID)) return Infinity;
+  const { y, z } = header.encodingMatrix;
+  const [centerY, centerZ] = [y >> 1, z >> 1];
+  const position = mr2.tidy(() => traj.kz.round().add(centerZ).mul(y).add(traj.ky.round().add(centerY)));
+  const lines = await position.data();
+  const linesPerImage = position.shape.slice(-4).reduce((a, b) => a * b);
+  position.dispose();
+  const sampled = new Uint8Array((lines.length / linesPerImage) * z * y);
+  lines.forEach((line, i) => (sampled[Math.floor(i / linesPerImage) * z * y + line] = 1));
+  return sampled.reduce((nearest, isSampled, i) => (isSampled ? nearest : Math.min(nearest, Math.max(Math.abs((i % y) - centerY), Math.abs((Math.floor(i / y) % z) - centerZ)))), Infinity);
+}
+
 /** Estimate coil maps per image, or share those of a reference frame across a series. */
 export async function coilSensitivities(method: string, kdata: KData, { calibration, csmReference }: Context): Promise<mr2.algorithms.reconstruction.CsmCalculation | mr2.data.CsmData | null> {
   if (method === "none") return null;
-  if (method === "espirit") {
+  if (method === "auto" || method === "espirit") {
     let lines = calibration ?? kdata;
     if (csmReference) {
       // a separate calibration may already be shared across the series
       const dim = csmReference.length - 1 - kdata.shape.length;
       if (lines.shape.slice(0, -4).join() === kdata.shape.slice(0, -4).join()) lines = lines.index(...csmReference);
-      else if (lines.shape.length >= -dim && lines.shape.at(dim) !== 1) throw new Error("ESPIRiT calibration must share one reference across frames");
+      else if (lines.shape.length >= -dim && lines.shape.at(dim) !== 1) throw new Error("Coil calibration must share one reference across frames");
     }
-    return CsmData.fromKDataEspirit(lines);
+    if (method === "espirit") return CsmData.fromKDataEspirit(lines);
+    const distance = await missingLineDistance(lines);
+    // the images below are not folded without missing lines, and without a fully sampled center there is nothing better
+    if (distance > 2 && (calibration || distance < Infinity)) {
+      // the window is zero from the nearest missing line on
+      const width = new mr2.data.SpatialDimension(2 * distance, 2 * distance, lines.header.encodingMatrix.x);
+      const recon = await mr2.algorithms.reconstruction.DirectReconstruction.create({ kdata: lines, csm: null });
+      return mr2.tidyAsync(async (own) => CsmData.fromIDataWalsh(own(await recon.forward(distance < Infinity ? own(() => lines.apodize({ width })) : lines))));
+    }
   }
   const estimate = method === "inati" ? CsmData.fromIDataInati.bind(CsmData) : CsmData.fromIDataWalsh.bind(CsmData);
   return (image) => estimate(csmReference ? image.index(...csmReference) : image);

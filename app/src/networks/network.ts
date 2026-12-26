@@ -29,9 +29,10 @@ interface Roles<Params> {
   /**
    * The network of all iterations of a MoDL as trained by the example of MRtwo: `weights` are the regularization
    * weights of the iterations, which start from the image of `initialIterations` CG iterations. Planes are in units
-   * in which fully sampled k-space data has the standard deviation one.
+   * in which fully sampled k-space data has the standard deviation one, or larger ones for noisy data: `maximumNoise`
+   * is the standard deviation of the noise in the real and in the imaginary part up to which the network denoises well.
    */
-  modl: { weights: readonly number[]; initialIterations: number; build: (model: OnnxModel, params: Params) => PlaneNetwork };
+  modl: { weights: readonly number[]; initialIterations: number; maximumNoise: number; build: (model: OnnxModel, params: Params) => PlaneNetwork };
 }
 
 type Described<Params, Fields> = {

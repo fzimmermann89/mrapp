@@ -1,7 +1,7 @@
 import * as mr2 from "mr2";
 import { load } from "@/networks";
 import { onImages, plain } from "@/networks/network";
-import { imageScale } from "@/worker/preprocessing";
+import { imageScale, noiseLevel } from "@/worker/preprocessing";
 import { algorithm } from "./algorithm";
 import { OWN_FILE } from "./schema";
 import { cgSolve, coilSensitivities, imageFields, startImage } from "./shared";
@@ -43,7 +43,9 @@ export const modl = algorithm({
     });
     const start = await startImage(recon, kdata);
     // the standard deviation of fully sampled k-space data of an image is the root mean square of its coil images
-    const scale = network ? await mr2.item(() => (recon.csmOp?.forward(start) ?? start).abs().square().mean().sqrt()) : await imageScale(start);
+    const scale = network
+      ? Math.max(await mr2.item(() => (recon.csmOp?.forward(start) ?? start).abs().square().mean().sqrt()), (await noiseLevel(start)) / network.maximumNoise)
+      : await imageScale(start);
     start.dispose();
     const apply = onImages(network ? network.build(model, settings) : plain(model), scale);
     let iteration = 0;
