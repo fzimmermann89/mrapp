@@ -250,7 +250,7 @@ async function run(adapter, { url, denoiser, fail }, kind = "full") {
     const seen = await evaluate("window.stages");
     return [result, seen.slice(0, -1).map(([stage, time], i) => `${stage} ${((seen[i + 1][1] - time) / 1000).toFixed(1)} s`).join(", ")];
   }
-  const norm = (values) => Math.hypot(...values);
+  const norm = (values) => Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
   /** Run a method on all devices and compare the images. */
   async function compare(name, algorithm, settings, tolerance) {
     const images = {};

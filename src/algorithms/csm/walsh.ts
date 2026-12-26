@@ -1,5 +1,5 @@
 import { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { einsum, polar, tensor, tidy, where } from '../../tensor/index.ts'
+import { einsum, polar, step, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { uniformFilter } from '../../utils/filters.ts'
 import { normalizeIndex } from '../../utils/reshape.ts'
@@ -53,13 +53,13 @@ export function walsh(coilImages: Tensor, smoothingWidth: SpatialDimension<numbe
   return tidy(() => {
     let images = coilImages.unsqueeze(-1)
     if (poolDim !== undefined) images = coilImages.moveaxis(poolDim, -1).unsqueeze(poolDim)
-    let coilCovariance = einsum('... coilOut z y x pool, ... coilIn z y x pool -> ... coilOut coilIn z y x', images, images.conj())
-    coilCovariance = uniformFilter(coilCovariance, width.zyx, [-3, -2, -1])
+    const coilCovariance = tidy(() =>
+      uniformFilter(einsum('... coilOut z y x pool, ... coilIn z y x pool -> ... coilOut coilIn z y x', images, images.conj()), width.zyx, [-3, -2, -1]),
+    )
 
     let v = coilCovariance.sum(-4)
     for (let iteration = 0; iteration < nPowerIterations; iteration++) {
-      v = v.div(vectorNorm(v, -4, true).add(eps))
-      v = einsum('... coilOut coilIn z y x, ... coilIn z y x -> ... coilOut z y x', coilCovariance, v)
+      v = step(v, (v) => einsum('... coilOut coilIn z y x, ... coilIn z y x -> ... coilOut z y x', coilCovariance, v.div(vectorNorm(v, -4, true).add(eps))))
     }
     let csm = v.div(vectorNorm(v, -4, true).add(eps))
 
