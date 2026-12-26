@@ -2,30 +2,51 @@ import { Tensor, broadcastTensors, isComplex, where, zerosLike } from '../../ten
 import { Operator } from '../Operator.ts'
 import { localMax, localSum, windowOf } from './localSum.ts'
 
+/** Options of `ssim3d` and `SSIM`. */
 export interface SSIMOptions {
-  /** Nonnegative weight or mask, broadcastable to the target. Only windows fully inside its support count. */
+  /**
+   * Nonnegative weight or mask, broadcastable to the target. Only windows in which all values are greater than zero
+   * count, and each window is weighted by the mean of the weight in it. Without it all windows are used with equal
+   * weight.
+   */
   weight?: Tensor
-  /** Value range of the target. By default the range of each target volume (inside the mask). */
+  /**
+   * Value range of the data. By default the maximum minus the minimum of each target volume (inside the mask). For
+   * stability it is advised to give it.
+   */
   dataRange?: number | Tensor
-  /** Constant of the luminance term. */
+  /** Constant of the luminance term. Commonly 0.01 and rarely changed. */
   k1?: number
-  /** Constant of the contrast term. */
+  /** Constant of the contrast term. Commonly 0.03 and rarely changed. */
   k2?: number
-  /** Size of the windows; one along dimensions of size one. */
+  /**
+   * Size of the rectangular sliding windows, usually 7 (default) or 11. One along dimensions of the target of size one.
+   */
   windowSize?: number
-  /** `'full'` averages over everything, `'volume'` over each volume, `'none'` returns the map of the windows. */
+  /**
+   * `'full'` (default) returns the weighted mean over all windows as a scalar, `'volume'` one value per volume, and
+   * `'none'` the map of the windows without padding.
+   */
   reduction?: 'full' | 'volume' | 'none'
 }
 
+/** The dimensions (z, y, x) of a volume. */
 const VOLUME = [-3, -2, -1]
+/** Lower bound of the data range, the spacing of `float32` at one. */
 const EPS = 2 ** -23
 
 /**
- * Structural similarity of `target` and `prediction` of shape `(*other, z, y, x)`.
+ * Compute the structural similarity (SSIM) of two volumes of shape `(*other, z, y, x)`.
  *
- * For complex inputs it is the mean of the SSIM of the real and the imaginary parts. `'none'` returns
- * `(*other, z', y', x')` with one value per window and `'volume'` returns `(*other)`. The weight is not checked
- * for negative values.
+ * For complex inputs it is the mean of the SSIM of the real and the imaginary parts. The weight is not checked for
+ * negative values. See `SSIM` for details.
+ *
+ * @param target - Ground truth tensor of shape `(*other, z, y, x)`, or broadcastable with `prediction`.
+ * @param prediction - Predicted tensor.
+ * @param options - Weight, data range, constants, window size and reduction.
+ * @returns A scalar for `'full'`, `(*other)` for `'volume'`, and for `'none'` the map
+ *   `(*other, z - w_z + 1, y - w_y + 1, x - w_x + 1)` with one value per window of size `(w_z, w_y, w_x)`.
+ * @throws If the inputs have fewer than three dimensions or a window does not fit into the volume.
  */
 export function ssim3d(target: Tensor, prediction: Tensor, options: SSIMOptions = {}): Tensor {
   const { dataRange, k1 = 0.01, k2 = 0.03, windowSize = 7, reduction = 'full' } = options
@@ -90,17 +111,44 @@ export function ssim3d(target: Tensor, prediction: Tensor, options: SSIMOptions 
   return ssimMap
 }
 
-/** Structural similarity of the input with `target`, optionally masked. See `ssim3d`. */
+/**
+ * (Masked) structural similarity of the input with a target.
+ *
+ * The Structural Similarity Index Measure [SSIM] measures the similarity of two images. It considers differences in
+ * luminance, contrast and structure. Values range from -1 to 1, where 1 means perfect structural similarity; two random
+ * images have an SSIM of 0.
+ *
+ * The SSIM is calculated with a rectangular sliding window over volumes, i.e. 3D patches of the last three dimensions.
+ * For 2D data add a singleton dimension. With a mask as weight only windows fully inside the mask count, which can be
+ * used to ignore the background. For complex inputs the SSIM of the real and the imaginary parts are averaged. For
+ * stability it is advised to give the data range; otherwise it is estimated per volume from the target.
+ *
+ * References:
+ * - [SSIM] Wang, Z., Bovik, A. C., Sheikh, H. R., & Simoncelli, E. P. (2004). Image quality assessment: from error
+ *   visibility to structural similarity. IEEE TMI, 13(4), 600-612. https://doi.org/10.1109/TIP.2003.819861
+ */
 export class SSIM extends Operator<[Tensor]> {
+  /** Target volume with shape `(*other, z, y, x)`. */
   target: Tensor
+  /** Weight, data range, constants, window size and reduction. */
   readonly options: SSIMOptions
 
+  /**
+   * @param target - Target volume with at least three dimensions, `(*other, z, y, x)`.
+   * @param options - Weight, data range, constants, window size and reduction.
+   */
   constructor(target: Tensor, options: SSIMOptions = {}) {
     super()
     this.target = target
     this.options = options
   }
 
+  /**
+   * Calculate the structural similarity between the input and the target.
+   *
+   * @param x - Prediction, broadcastable with the target.
+   * @returns The SSIM, in the shape given by the reduction: a scalar for `'full'`.
+   */
   forward(x: Tensor): Tensor {
     return ssim3d(this.target, x, this.options)
   }

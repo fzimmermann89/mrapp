@@ -1,13 +1,23 @@
 import { conv, ones } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 
-/** The window of size `windowSize` along the last three dimensions of `shape`, with size one where the dimension has size one. */
+/**
+ * The window of size `windowSize` along the last three dimensions of `shape`, with size one where the dimension has
+ * size one.
+ *
+ * @param shape - Shape of a volume `(*other, z, y, x)`.
+ * @param windowSize - Size of the window along dimensions with more than one element.
+ * @returns The three sizes of the window.
+ */
 export const windowOf = (shape: readonly number[], windowSize: number): number[] => shape.slice(-3).map((n) => (n > 1 ? windowSize : 1))
 
 /**
  * Sums over all windows of size `window` that lie inside the last `window.length` dimensions.
  *
- * Shape `(*other, n_1, ..., n_d)` becomes `(*other, n_1 - window_1 + 1, ..., n_d - window_d + 1)`.
+ * @param x - Tensor of shape `(*other, n_1, ..., n_d)`.
+ * @param window - Size of the window along each of the last `d` dimensions.
+ * @returns The sums with shape `(*other, n_1 - window_1 + 1, ..., n_d - window_d + 1)`.
+ * @throws If a window is larger than its dimension.
  */
 export function localSum(x: Tensor, window: number[]): Tensor {
   window.forEach((w, k) => {
@@ -19,7 +29,13 @@ export function localSum(x: Tensor, window: number[]): Tensor {
   return x
 }
 
-/** Largest values of all windows of size `window` that lie inside the last `window.length` dimensions. */
+/**
+ * Largest values of all windows of size `window` that lie inside the last `window.length` dimensions.
+ *
+ * @param x - Real tensor of shape `(*other, n_1, ..., n_d)`.
+ * @param window - Size of the window along each of the last `d` dimensions.
+ * @returns The maxima with shape `(*other, n_1 - window_1 + 1, ..., n_d - window_d + 1)`.
+ */
 export function localMax(x: Tensor, window: number[]): Tensor {
   window.forEach((w, k) => {
     const d = x.rank - window.length + k

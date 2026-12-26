@@ -5,37 +5,53 @@ import type { NestedArray, Own, Shape } from '../tensor/index.ts'
 import { SliceProfileBase, SliceSmoothedRectangular } from '../utils/sliceProfiles.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
+/** A function of one tensor, such as a slice profile evaluated at positions. */
 type TensorFunction = (x: Tensor) => Tensor
+/** A slice profile as a function or as a profile of `utils/sliceProfiles`. */
 type SliceProfile = TensorFunction | SliceProfileBase
 
 /** Entries of a sparse matrix: row, column and value of each entry and the shape of the matrix. */
 export interface SparseEntries {
+  /** Row index of each entry. */
   rows: Int32Array
+  /** Column index of each entry. */
   columns: Int32Array
+  /** Value of each entry. */
   values: Float32Array
+  /** Number of rows and columns of the matrix. */
   shape: readonly [number, number]
 }
 
+/** Options of `SliceProjectionOp.create`. */
 export interface SliceProjectionOptions {
-  /** Shape of the resulting slice; only y and x are used. Defaults to the largest input dimension in both. */
+  /** Shape of the resulting 2D slice; only y and x are used. Defaults to the largest input dimension in both. */
   outputShape?: SpatialDimension
-  /** Orientation of the plane. Defaults to the identity. */
+  /** Rotation that describes the orientation of the plane. Defaults to the identity. */
   sliceRotation?: Rotation
-  /** Offset of the plane perpendicular to the plane from the center of the volume, which lies between voxels for even sizes. */
+  /**
+   * Offset of the plane perpendicular to the plane from the center of the volume, in voxels. The center lies between
+   * voxels for even sizes: for 4 voxels between voxel 1 and 2. Zero by default.
+   */
   sliceShift?: number | Tensor
   /** Additional offset of the rotated plane in the (z, y, x) coordinates of the volume. */
   globalOffset?: SpatialDimension<Tensor | number>
   /**
-   * Relative intensity of the slice profile at a position relative to the center of the profile, as a function, a
-   * profile of `utils/sliceProfiles` or nested arrays of those. A number is the width of a rectangular profile.
+   * Relative intensity of the slice profile at a position relative to the nominal center of the profile, as a function,
+   * a profile of `utils/sliceProfiles` or nested arrays of those. A number is the width of a rectangular profile. By
+   * default a rectangular profile with a width of 2 voxels.
    */
   sliceProfile?: NestedArray<SliceProfile> | number
-  /** Which products get their matrix at once. The other matrix is built when it is first needed. */
+  /**
+   * Which products get their sparse matrix at construction: `'forward'`, `'adjoint'` or `'both'` (default). The other
+   * matrix is built when it is first needed. Both matrices take more memory but make both operations fast.
+   */
   optimizeFor?: 'forward' | 'adjoint' | 'both'
 }
 
+/** A slice profile as a function of the position. */
 const asFunction = (profile: SliceProfile): TensorFunction => (profile instanceof SliceProfileBase ? (x) => profile.forward(x) : profile)
 
+/** Shape of a nested array of slice profiles; empty for a single profile. */
 function nestedShape(value: NestedArray<SliceProfile>): number[] {
   if (!Array.isArray(value)) return []
   return [value.length, ...nestedShape(value[0])]
@@ -48,15 +64,22 @@ function nestedShape(value: NestedArray<SliceProfile>): number[] {
  * `(*other, z, y, x)` according to a slice profile, e.g. to describe the slice selection of a 2D sequence. The
  * projection is a sparse matrix multiplication.
  *
- * Rotation, shift, global offset and profile can have batch dimensions. These broadcast and are added in front:
- * the result is `(*batch, *other, 1, y, x)`. Operators are created with the asynchronous `SliceProjectionOp.create`.
+ * Rotation, shift, global offset and profile can have batch dimensions. These broadcast and are added in front: the
+ * result is `(*batch, *other, 1, y, x)`. Different settings for different batches of the volume are not supported;
+ * create several operators for that. Operators are created with the asynchronous `SliceProjectionOp.create`, as the
+ * setup reads values of the slice profile back.
  */
 export class SliceProjectionOp extends LinearOperator {
+  /** Sparse matrix of the forward, or `null` until it is needed. */
   private matrix: SparseMatrix | null
+  /** Sparse matrix of the adjoint, or `null` until it is needed. */
   private matrixAdjoint: SparseMatrix | null
+  /** Shape `(*batch, 1, y, x)` of the slices without the dimensions `other`. */
   private readonly rangeShape: number[]
+  /** Shape `(z, y, x)` of the volume. */
   private readonly domainShape: number[]
 
+  /** Use `SliceProjectionOp.create`. */
   private constructor(matrix: SparseMatrix | null, matrixAdjoint: SparseMatrix | null, rangeShape: number[], domainShape: number[]) {
     super()
     this.matrix = matrix
@@ -65,7 +88,15 @@ export class SliceProjectionOp extends LinearOperator {
     this.domainShape = domainShape
   }
 
-  /** Create the operator for volumes of the (z, y, x) shape `inputShape`. */
+  /**
+   * Create the operator that projects a volume onto one or more planes.
+   *
+   * @param inputShape - The (z, y, x) shape of the 3D volume to sample from.
+   * @param options - Shape, orientation, position and profile of the slices.
+   * @returns The operator.
+   * @throws If `optimizeFor` is unknown, or if a slice profile is not greater than `1e-6` everywhere within half a
+   *   voxel of its center, i.e. is narrower than one voxel.
+   */
   static create(inputShape: SpatialDimension, options: SliceProjectionOptions = {}): Promise<SliceProjectionOp> {
     return tidyAsync((own) => SliceProjectionOp.build(inputShape, options, own))
   }
@@ -132,7 +163,15 @@ export class SliceProjectionOp extends LinearOperator {
     return new SliceProjectionOp(forward, adjoint, [...batchShape, 1, outputShape.y, outputShape.x], inputShape.zyx)
   }
 
-  /** Transform the volume `x` of shape `(*other, z, y, x)` to slices of shape `(*batch, *other, 1, y, x)`. */
+  /**
+   * Transform a 3D volume to 2D slices.
+   *
+   * Uses the sparse matrix given by the rotation, shift and profile of the slices.
+   *
+   * @param x - Volume of shape `(*other, z, y, x)`, where (z, y, x) is the `inputShape` of the operator.
+   * @returns The slices of shape `(*batch, *other, 1, y, x)`, where `batch` is the broadcast shape of the slice
+   *   settings (at least one dimension) and (y, x) the output shape.
+   */
   forward(x: Tensor): Tensor {
     this.matrix ??= this.matrixAdjoint!.H
     const other = x.shape.slice(0, -3)
@@ -142,7 +181,12 @@ export class SliceProjectionOp extends LinearOperator {
     return y.permute([...dims.slice(other.length, other.length + batch), ...dims.slice(0, other.length), ...dims.slice(-3)])
   }
 
-  /** Transform slices of shape `(*batch, *other, 1, y, x)` back to a volume of shape `(*other, z, y, x)`. */
+  /**
+   * Transform 2D slices back into a 3D volume, with the adjoint of the sparse projection matrix.
+   *
+   * @param y - Slices of shape `(*batch, *other, 1, y, x)`.
+   * @returns The volume of shape `(*other, z, y, x)`.
+   */
   adjoint(y: Tensor): Tensor {
     this.matrixAdjoint ??= this.matrix!.H
     const batch = this.rangeShape.length - 3
@@ -152,7 +196,13 @@ export class SliceProjectionOp extends LinearOperator {
     return this.matrixAdjoint.matvec(moved.reshape([...other, -1]), -1).reshape([...other, ...this.domainShape])
   }
 
-  /** Join sparse matrices of the same shape into a block diagonal matrix by stacking their rows. */
+  /**
+   * Join sparse matrices of the same shape into one matrix by stacking their rows.
+   *
+   * @param matrices - The entries of the matrices, all of shape `(rows, columns)`.
+   * @returns The entries of the matrix of shape `(matrices.length * rows, columns)` with the matrices below each other.
+   * @throws If no matrix is given or the shapes differ.
+   */
   static joinMatrices(matrices: readonly SparseEntries[]): SparseEntries {
     if (matrices.length === 0) throw new Error('at least one matrix is required')
     const shape = matrices[0].shape
@@ -173,13 +223,23 @@ export class SliceProjectionOp extends LinearOperator {
   }
 
   /**
-   * Entries of the sparse matrix that projects a volume onto a plane. Outside of the volume, values are
-   * approximately zero padded.
+   * Create the entries of the sparse matrix that projects a volume onto a plane.
    *
-   * `rotation` is a single rotation giving the orientation of the plane, `offset` its shift from the center of the
-   * volume in the rotated coordinate system in the order (z, y, x), and `w` the number of voxels that are considered
-   * along the slice profile `sliceFunction` on both sides. `rotationCenter` (z, y, x) defaults to the center of the
-   * volume, which for 4 voxels lies between voxel 1 and 2.
+   * From each pixel of the plane a ray is cast normal to the plane in both directions. The voxels around the ray are
+   * weighted by the slice profile along the ray and linearly by their distance to the ray. Outside of the volume,
+   * values are approximately zero padded.
+   *
+   * @param inputShape - Shape of the volume to sample from.
+   * @param outputShape - Shape of the resulting plane; only y and x are used.
+   * @param rotation - A single rotation giving the orientation of the plane.
+   * @param offset - Shift of the plane from the center of the volume in the rotated coordinate system, in voxels and in
+   *   the order (z, y, x), as a tensor of shape `(3,)`.
+   * @param w - Number of voxels that are considered along the slice profile on both sides of the plane.
+   * @param sliceFunction - The slice profile: relative intensity as a function of the position relative to the center
+   *   of the profile. See `utils/sliceProfiles`.
+   * @param rotationCenter - Center of the rotation in (z, y, x). Defaults to the center of the volume, which for the 4
+   *   voxels `[0, 1, 2, 3]` lies between voxel 1 and 2.
+   * @returns The entries of the matrix of shape `(y * x, z * y * x)`.
    */
   static async projectionMatrix(
     inputShape: SpatialDimension,

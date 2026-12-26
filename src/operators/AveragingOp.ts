@@ -4,12 +4,18 @@ import { LinearOperator } from './LinearOperator.ts'
 
 /** A range of indices as in a Python slice. */
 export interface AveragingSlice {
+  /** First index, by default the first element in the direction of `step`. Negative values count from the end. */
   start?: number
+  /** Index at which the range ends, itself excluded. By default the range runs to the end. */
   stop?: number
+  /** Distance between indices, 1 by default. May be negative. */
   step?: number
 }
 
-/** Indices of one group: a list of indices, a mask, a slice, or an integer tensor created from host data. */
+/**
+ * Indices of one group: a list of indices (negative values count from the end), a boolean mask over the dimension, a
+ * slice, or an integer tensor created from host data.
+ */
 export type AveragingGroup = readonly number[] | readonly boolean[] | Int32Array | AveragingSlice | Tensor
 
 /** Indices of a group along a dimension of `size` elements. */
@@ -34,19 +40,28 @@ function groupIndices(group: AveragingGroup, size: number): number[] {
 /**
  * Averaging along a dimension over groups of elements.
  *
- * The output has one entry along `dim` for each group of `idx`, holding the average of the elements of the
- * group. This can for example simulate the effect of a sliding window average on a signal model.
+ * The output has the shape of the input except along `dim`, where it has one entry for each group of `idx`, holding the
+ * average of the elements of the group. This can for example simulate the effect of a sliding window average on a
+ * signal model.
  */
 export class AveragingOp extends LinearOperator {
+  /** The dimension along which is averaged. */
   readonly dim: number
+  /** The groups, one per output element along `dim`. */
   readonly idx: readonly AveragingGroup[]
   /** Size of the input along `dim`. If not given, the adjoint uses the size of the last input of `forward`. */
   domainSize?: number
+  /** Size along `dim` of the last input of `forward`, or the given `domainSize`. */
   private lastDomainSize?: number
 
   /**
-   * `idx` holds the indices of the input along `dim` to average over, one entry per output element. A tensor
-   * with two dimensions holds one group per row. By default all elements form a single group.
+   * @param dim - The dimension along which to average.
+   * @param idx - The indices of the input along `dim` to average over. Each entry gives one entry along `dim` of the
+   *   output and is a list of indices, a list of booleans, a slice or an integer tensor. A tensor with two dimensions
+   *   holds one group per row. By default all elements form a single group.
+   * @param domainSize - Size of the input along `dim`. It is only needed by the adjoint. If not given, the size of the
+   *   last input of `forward` is used.
+   * @throws If the groups are given as a tensor without host data.
    */
   constructor(dim: number, idx: readonly AveragingGroup[] | Tensor = [{}], domainSize?: number) {
     super()
@@ -69,7 +84,13 @@ export class AveragingOp extends LinearOperator {
     return [groups.flat(), groups.flatMap((group, i) => group.map(() => i)), tensor(groups.map((group) => 1 / group.length))]
   }
 
-  /** Average `x` over the groups. */
+  /**
+   * Average `x` over the groups.
+   *
+   * @param x - Input tensor.
+   * @returns Tensor in the shape of `x` with one entry per group along `dim`.
+   * @throws If the size of `x` along `dim` differs from `domainSize`, or if a group is empty.
+   */
   forward(x: Tensor): Tensor {
     const dim = normalizeIndex(x.rank, this.dim)
     if (this.domainSize && this.domainSize !== x.shape[dim]) throw new Error(`Expected domain size ${this.domainSize}, got ${x.shape[dim]}`)
@@ -80,8 +101,15 @@ export class AveragingOp extends LinearOperator {
   }
 
   /**
-   * Distribute each element of `x` to the elements of its group, divided by the size of the group. Elements
-   * that belong to several groups receive the sum.
+   * Apply the adjoint of the averaging.
+   *
+   * Distributes each element of `x` to the elements of its group, divided by the size of the group. Elements that
+   * belong to several groups receive the sum.
+   *
+   * @param x - Tensor with one entry per group along `dim`, as returned by `forward`.
+   * @returns Tensor with the domain size along `dim`.
+   * @throws If the domain size was not given and `forward` has not run. If it is guessed from the last input of
+   *   `forward`, a warning is logged and the size is kept.
    */
   adjoint(x: Tensor): Tensor {
     if (this.domainSize === undefined) {

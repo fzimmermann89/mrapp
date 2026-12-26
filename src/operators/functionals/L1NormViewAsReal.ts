@@ -3,12 +3,23 @@ import type { Tensor } from '../../tensor/index.ts'
 import { ElementaryProximableFunctional, throwIfNegativeOrComplex } from '../Functional.ts'
 
 /**
- * L1 norm that treats a complex number as two real numbers: `|| weight * (x - target) ||_1` with separate
- * absolute values of real and imaginary part.
+ * Functional for the L1 norm where the complex numbers are identified with `R^2`.
  *
- * The real part of a complex weight scales the real part and its imaginary part the imaginary part.
+ * Implements `f(x) = || W_r * Re(x - b) ||_1 + || W_i * Im(x - b) ||_1`, where `*` is the element-wise product and `b`
+ * the `target`. For a real `weight` both `W_r` and `W_i` are the weight; for a complex weight they are its real and its
+ * imaginary part.
+ *
+ * The norm is summed over `dims`. In most cases consider setting `divideByN` to be independent of the size of the
+ * input.
  */
 export class L1NormViewAsReal extends ElementaryProximableFunctional {
+  /**
+   * Compute the L1 norm with separate absolute values of real and imaginary part.
+   *
+   * @param x - Input tensor, real or complex.
+   * @returns The sum, or with `divideByN` the mean, of `|W_r * Re(x - target)| + |W_i * Im(x - target)|` over `dims`.
+   *   With `keepdim` the dimensions `dims` are kept with size one, otherwise they are removed.
+   */
   forward(x: Tensor): Tensor {
     const diff = x.sub(this.target)
     if (!isComplex(diff.dtype)) return this.reduce(this.weight.real().mul(diff).abs())
@@ -17,7 +28,17 @@ export class L1NormViewAsReal extends ElementaryProximableFunctional {
     return this.reduce(real.mul(diff.real()).abs().add(imag.mul(diff.imag()).abs()))
   }
 
-  /** Soft thresholding of the real and the imaginary part of `x - target`. */
+  /**
+   * Apply the proximal mapping: soft thresholding of the real part of `x - target` by `sigma * |W_r|` and of the
+   * imaginary part by `sigma * |W_i|`.
+   *
+   * With `divideByN` the thresholds are divided by the number of elements along `dims`.
+   *
+   * @param x - Input tensor.
+   * @param sigma - Scaling factor, real and positive.
+   * @returns The thresholded tensor plus `target`.
+   * @throws If `sigma` is a negative number or a complex tensor.
+   */
   prox(x: Tensor, sigma: number | Tensor = 1): Tensor {
     throwIfNegativeOrComplex(sigma)
     const diff = x.sub(this.target)

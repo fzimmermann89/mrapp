@@ -110,21 +110,40 @@ const TABLE = {
   sym20: { decLo: [3.695537474835221e-07, -1.9015675890554106e-07, -7.919361411976999e-06, 3.025666062736966e-06, 7.992967835772481e-05, -1.928412300645204e-05, -0.0004947310915672655, 7.215991188074035e-05, 0.002088994708190198, -0.0003052628317957281, -0.006606585799088861, 0.0014230873594621453, 0.01700404902339034, -0.003313857383623359, -0.031629437144957966, 0.008123228356009682, 0.025579349509413946, -0.07899434492839816, -0.02981936888033373, 0.4058314443484506, 0.75116272842273, 0.47199147510148703, -0.0510883429210674, -0.16057829841525254, 0.03625095165393308, 0.08891966802819956, -0.0068437019650692274, -0.035373336756604236, 0.0019385970672402002, 0.012157040948785737, -0.0006111263857992088, -0.0034716478028440734, 0.0001254409172306726, 0.0007476108597820572, -2.6615550335516086e-05, -0.00011739133516291466, 4.525422209151636e-06, 1.22872527779612e-05, -3.2567026420174407e-07, -6.329129044776395e-07] },
 } satisfies Record<string, { decLo: number[]; recLo?: number[] }>
 
+/**
+ * Name of a discrete wavelet, as in PyWavelets: e.g. `'haar'`, `'db4'`, `'sym8'`, `'coif2'`, `'bior2.2'`. See
+ * `waveletNames` for all of them.
+ */
 export type WaveletType = keyof typeof TABLE
 
+/** The four filters of the filter bank of a discrete wavelet, in the order of the coefficients of PyWavelets. */
 export interface WaveletFilters {
+  /** Decomposition low-pass filter. */
   decLo: number[]
+  /** Decomposition high-pass filter. */
   decHi: number[]
+  /** Reconstruction low-pass filter. */
   recLo: number[]
+  /** Reconstruction high-pass filter. */
   recHi: number[]
-  /** Whether reconstruction is the adjoint of decomposition. */
+  /** Whether reconstruction is the adjoint of decomposition. False for the biorthogonal families `bior` and `rbio`. */
   orthogonal: boolean
 }
 
 /** Names of all available wavelets. */
 export const waveletNames = Object.keys(TABLE) as WaveletType[]
 
-/** The filter bank of a discrete wavelet. The high-pass filters are the quadrature mirrors of the low-pass ones. */
+/**
+ * The filter bank of a discrete wavelet.
+ *
+ * The low-pass filters come from the table; for an orthogonal wavelet the reconstruction low-pass filter is the
+ * reversed decomposition low-pass filter. The high-pass filters are the quadrature mirrors of the low-pass ones:
+ * `decHi[k] = (-1)^(k + 1) recLo[k]` and `recHi[k] = (-1)^k decLo[k]`.
+ *
+ * @param name - Name of the wavelet.
+ * @returns The decomposition and reconstruction filters.
+ * @throws If the wavelet is not known.
+ */
 export function waveletFilters(name: WaveletType): WaveletFilters {
   if (!(name in TABLE)) throw new Error(`Unknown discrete wavelet '${name}'`)
   const entry: { decLo: number[]; recLo?: number[] } = TABLE[name]

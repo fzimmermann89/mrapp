@@ -9,7 +9,10 @@ function i0(x: Tensor): Tensor {
   return series.add(1)
 }
 
-/** The reduced likelihood, evaluated without cancellation of the derivatives of the Bessel function. */
+/**
+ * The reduced likelihood per sample, evaluated without cancellation of the derivatives of the Bessel function: the
+ * power series for `amplitude * target / noiseStd^2 < 10` and the asymptotic expansion above.
+ */
 function ricianNll(amplitude: Tensor, target: Tensor, noiseStd: Tensor): Tensor {
   const z = amplitude.div(noiseStd).mul(target.div(noiseStd))
   const large = z.abs().ge(10)
@@ -29,32 +32,50 @@ function ricianNll(amplitude: Tensor, target: Tensor, noiseStd: Tensor): Tensor 
   return where(large, largeValue, smallValue).add(noiseStd.log().mul(2))
 }
 
+/** Weight and reduction of `RicianNegLogLikelihood`. */
 export interface RicianNegLogLikelihoodOptions {
   /** Weight of the samples, nonnegative. One by default. */
   weight?: number | Tensor
-  /** Dimensions over which the likelihood is reduced. */
+  /** Dimension or dimensions over which the likelihood is reduced. All dimensions by default. */
   dims?: number | number[]
-  /** Calculate the mean over `dims` instead of the sum. */
+  /** Calculate the mean over `dims` instead of the sum. `false` by default. */
   divideByN?: boolean
-  /** Keep the reduced dimensions with size one. */
+  /** Keep the reduced dimensions with size one. `false` by default. */
   keepdim?: boolean
 }
 
 /**
- * Rician negative log likelihood of the nonnegative amplitude `x` for the observed magnitudes `target`, without
- * the terms that do not depend on `x` and `noiseStd`.
+ * Rician negative log likelihood of the nonnegative amplitude `x` for the observed magnitudes `target`, without the
+ * terms that do not depend on `x` and `noiseStd`.
  *
- * `target` and `weight` must be nonnegative and `noiseStd` positive. Numbers are checked; of tensors only the
- * dtype is checked. `x` is real and broadcasts with the parameters.
+ * Per sample it is `(x^2 + y^2) / (2 s^2) - log I0(x y / s^2) + 2 log s` for the amplitude `x`, the observed magnitude
+ * `y`, the noise standard deviation `s` and the modified Bessel function `I0`. The samples are multiplied by `weight`
+ * and summed or averaged over `dims`.
+ *
+ * `target` and `weight` must be nonnegative and `noiseStd` positive. Numbers are checked; of tensors only the dtype is
+ * checked. `x` is real and broadcasts with the parameters.
  */
 export class RicianNegLogLikelihood extends Operator<[Tensor]> {
+  /** Observed magnitudes, nonnegative. */
   target: Tensor
+  /** Weight of the samples. */
   weight: Tensor
+  /** Standard deviation of the noise of the real and the imaginary channel, in the units of `target`. */
   noiseStd: Tensor
+  /** Dimensions over which the likelihood is reduced; `undefined` means all. */
   readonly dims?: number[]
+  /** Whether the mean is calculated instead of the sum. */
   readonly divideByN: boolean
+  /** Whether the reduced dimensions are kept with size one. */
   readonly keepdim: boolean
 
+  /**
+   * @param target - Observed magnitudes, real and nonnegative.
+   * @param noiseStd - Standard deviation of the noise, real and strictly positive.
+   * @param options - Weight and reduction.
+   * @throws If a parameter given as a number is not finite or has the wrong sign, or if one given as a tensor is
+   *   complex.
+   */
   constructor(target: number | Tensor, noiseStd: number | Tensor, options: RicianNegLogLikelihoodOptions = {}) {
     super()
     const { weight = 1 } = options
@@ -71,6 +92,14 @@ export class RicianNegLogLikelihood extends Operator<[Tensor]> {
     this.keepdim = options.keepdim ?? false
   }
 
+  /**
+   * Evaluate the negative log likelihood.
+   *
+   * @param x - Amplitudes of the signal without noise, a `float32` tensor that broadcasts with `target`, `noiseStd` and
+   *   `weight`. The sign of `x` does not matter.
+   * @returns The weighted sum, or with `divideByN` the mean, of the likelihood over `dims`.
+   * @throws If `x` is not `float32`.
+   */
   forward(x: Tensor): Tensor {
     if (x.dtype !== 'float32') throw new Error('RicianNegLogLikelihood supports float32 amplitudes')
     const value = this.weight.mul(ricianNll(x, this.target, this.noiseStd))

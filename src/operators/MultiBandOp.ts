@@ -11,9 +11,11 @@ import { EinsumOp } from './EinsumOp.ts'
  */
 export class MultiBandOp extends EinsumOp {
   /**
-   * `k` are the real coordinates of the acquired samples with shape `(*other, 1, k2, k1, k0)`, and `shifts`
-   * holds one shift per slice. The product of `k` and a shift is dimensionless: for an in-plane coordinate in
-   * full-grid units, shifts are fractions of the full field of view.
+   * @param k - Real coordinates of the acquired samples along the direction of the shift, with shape
+   *   `(*other, 1, k2, k1, k0)`. The product of `k` and a shift is dimensionless: for an in-plane coordinate in
+   *   full-grid units, shifts are fractions of the full field of view.
+   * @param shifts - One shift per simultaneously acquired slice, as numbers or as a one-dimensional tensor.
+   * @throws If `k` is complex or has no singleton dimension at -4, or if `shifts` is empty or not one-dimensional.
    */
   constructor(k: Tensor, shifts: readonly number[] | Tensor) {
     if (k.rank < 4 || k.shape.at(-4) !== 1) throw new Error('k must have shape (... 1 k2 k1 k0).')
@@ -25,11 +27,17 @@ export class MultiBandOp extends EinsumOp {
   }
 
   /**
-   * Regular CAIPI shifts `(0, 1 / fovShiftFactor, 2 / fovShiftFactor, ...)` relative to the full field of view.
+   * Create the operator for regular CAIPI shifts `(0, 1 / fovShiftFactor, 2 / fovShiftFactor, ...)` relative to the
+   * full field of view.
    *
-   * `k` are the acquired coordinates in full-grid units with shape `(*other, 1, k2, k1, k0)`. A
-   * `fovShiftFactor` of 1 means no shift. If a scanner states the shift relative to the field of view reduced by
-   * the in-plane acceleration, multiply its factor by that acceleration.
+   * @param k - Acquired coordinates along the direction of the shift in full-grid units, with shape
+   *   `(*other, 1, k2, k1, k0)`.
+   * @param multibandFactor - Number of simultaneously acquired slices.
+   * @param fovShiftFactor - Inverse of the shift between neighbouring slices as a fraction of the full field of view. 1
+   *   means no shift. If a scanner states the shift relative to the field of view reduced by the in-plane acceleration,
+   *   multiply its factor by that acceleration.
+   * @returns The multi-band operator.
+   * @throws If `multibandFactor` is less than one or if `fovShiftFactor` is not finite or less than one.
    */
   static fromCaipi(k: Tensor, multibandFactor: number, fovShiftFactor: number): MultiBandOp {
     if (multibandFactor < 1) throw new Error('multibandFactor must be a positive integer.')

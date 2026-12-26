@@ -5,14 +5,17 @@ import type { GeneratingFunction } from './DictionaryMatchOp.ts'
 import { Operator } from './Operator.ts'
 
 /**
- * Interpolated lookup table of a generating function, as a surrogate of an expensive signal model.
+ * Interpolated lookup table of a tensor-valued generating function, as a surrogate of an expensive signal model such as
+ * a sequence-specific MRF simulation.
  *
- * The function is sampled on a regular rectangular grid and evaluated by multilinear interpolation; parameters
- * outside of the grid are clamped to it. A scaling parameter is excluded from the grid: the table is built for
- * unit scale and the interpolated result is multiplied by the scaling parameter.
+ * The function is sampled on a regular rectangular grid and evaluated by multilinear interpolation; parameters outside
+ * of the grid are clamped to it. A scaling parameter is excluded from the grid: the table is built for unit scale and
+ * the interpolated result is multiplied by the scaling parameter.
  */
 export class LookupTableOp extends Operator<Tensor[]> {
+  /** `[minimum, maximum, steps]` of the grid per parameter of the table. */
   private readonly ranges: readonly (readonly [minimum: number, maximum: number, steps: number])[]
+  /** Knots of the grid per parameter of the table. */
   private readonly gridAxes: Tensor[]
   /** Samples with shape `(grid points, *value)`. */
   private readonly lut: Tensor
@@ -20,14 +23,21 @@ export class LookupTableOp extends Operator<Tensor[]> {
   private readonly gridStrides: Tensor
   /** Offsets in the flat grid index of the corners of a grid cell, ordered with the last parameter fastest. */
   private readonly cornerOffsets: Tensor
+  /** Shape of the value of the generating function for one point of the grid. */
   private readonly valueShape: number[]
+  /** Position of the scaling parameter among all parameters, or `null` if there is none. */
   private readonly scalingPosition: number | null
 
   /**
-   * `generatingFunction` maps the parameters to one tensor of shape `(*value, *parameters)`.
-   *
-   * `parameterRanges` holds `[minimum, maximum, steps]` of the grid for each parameter except the scaling
-   * parameter, whose position among all parameters is `indexOfScalingParameter`.
+   * @param generatingFunction - Function or operator that maps the parameters to one tensor of shape
+   *   `(*value, *parameters)`, i.e. whose output broadcasts over the grid as its last dimensions.
+   * @param parameterRanges - `[minimum, maximum, steps]` of the grid for each parameter except the scaling parameter.
+   *   The knots are `steps` equidistant values from `minimum` to `maximum`, at least two.
+   * @param options.indexOfScalingParameter - Position of a multiplicative scaling parameter among all parameters. If
+   *   given, the table is built for unit scale and `forward` multiplies the interpolated result with the scaling
+   *   tensor.
+   * @throws If no range is given, if a range has fewer than two steps, or if the output of the function does not have
+   *   the grid as its last dimensions.
    */
   constructor(
     generatingFunction: GeneratingFunction,
@@ -64,9 +74,14 @@ export class LookupTableOp extends Operator<Tensor[]> {
   }
 
   /**
-   * Interpolate at the parameters, which broadcast to a shape `(...)`; the result has shape `(*value, ...)`.
+   * Evaluate the interpolated lookup table.
    *
    * The result is differentiable in the parameters.
+   *
+   * @param parameters - The parameters of the generating function, including the scaling parameter at its position.
+   *   They broadcast to a common shape `(...)`.
+   * @returns The interpolated value with shape `(*value, ...)`.
+   * @throws If the number of parameters is not that of the generating function.
    */
   forward(...parameters: Tensor[]): Tensor {
     const nTotal = this.ranges.length + Number(this.scalingPosition !== null)

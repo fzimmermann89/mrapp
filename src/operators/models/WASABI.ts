@@ -5,19 +5,31 @@ import { GYROMAGNETIC_RATIO_PROTON } from '../../utils/unitConversion.ts'
 import { SignalModel } from '../SignalModel.ts'
 
 /**
- * WASABI signal model for simultaneous mapping of B0 and B1 (Schuenke and Zaiss, MRM 2016).
+ * WASABI signal model for simultaneous mapping of B0 and B1 [SCHU2016].
  *
- * The parameter `a` is `d / c` of the published model.
+ * The signal at the frequency offset `f` is `c (1 - a (pi b1 tp)^2 sinc^2(tp sqrt(b1^2 + (f - b0Shift)^2)))` with
+ * `b1 = gamma * b1Nominal * relativeB1` in Hz, the pulse duration `tp` and `sinc(x) = sin(pi x) / (pi x)`. This is a
+ * slight modification of the published model: the parameter `a` is `d / c` of the original.
+ *
+ * References:
+ * - [SCHU2016] Schuenke P, Zaiss M (2016) Simultaneous mapping of water shift and B1 (WASABI) - Application to
+ *   field-inhomogeneity correction of CEST MRI data. MRM 77(2). https://doi.org/10.1002/mrm.26133
  */
 export class WASABI extends SignalModel<[b0Shift: Tensor, relativeB1: Tensor, c: Tensor, a: Tensor]> {
+  /** Frequency offsets in Hz with shape `(offsets, ...)`. */
   readonly offsets: Tensor
+  /** RF pulse duration in s. */
   readonly rfDuration: Tensor
+  /** Nominal B1 amplitude in T. */
   readonly b1Nominal: Tensor
+  /** Gyromagnetic ratio in Hz/T. */
   readonly gamma: number
 
   /**
-   * `offsets` are the frequency offsets in Hz with shape `(offsets, ...)`, `rfDuration` the RF pulse duration
-   * in s, `b1Nominal` the nominal B1 amplitude in T and `gamma` the gyromagnetic ratio in Hz/T.
+   * @param offsets - Frequency offsets in Hz with shape `(offsets, ...)`.
+   * @param options.rfDuration - RF pulse duration in s, 0.005 by default.
+   * @param options.b1Nominal - Nominal B1 amplitude in T, `3.7e-6` by default.
+   * @param options.gamma - Gyromagnetic ratio in Hz/T, by default that of the proton.
    */
   constructor(offsets: TensorLike, options: { rfDuration?: TensorLike; b1Nominal?: TensorLike; gamma?: number } = {}) {
     super()
@@ -28,8 +40,15 @@ export class WASABI extends SignalModel<[b0Shift: Tensor, relativeB1: Tensor, c:
   }
 
   /**
-   * Signal of shape `(offsets, ...)` for the off-resonance `b0Shift` in Hz, the B1 scaling `relativeB1`
-   * (actual over nominal), the amplitude `c` and the modulation `a`, all of shape `(...)`.
+   * Apply the WASABI (water shift and B1) signal model.
+   *
+   * @param b0Shift - B0 field inhomogeneity or off-resonance shift in Hz, with shape `(...)`, for example
+   *   `(*other, coils, z, y, x)` or `(samples)`.
+   * @param relativeB1 - Relative B1 amplitude scaling factor (actual B1 over nominal B1), with shape `(...)`.
+   * @param c - Signal amplitude parameter (related to M0), with shape `(...)`.
+   * @param a - Signal modulation scaling parameter, `d / c` of the original model, with shape `(...)`.
+   * @returns The signal for each frequency offset, with shape `(offsets, ...)`, for example
+   *   `(offsets, *other, coils, z, y, x)` or `(offsets, samples)`.
    */
   forward(b0Shift: Tensor, relativeB1: Tensor, c: Tensor, a: Tensor): Tensor {
     const ndim = Math.max(b0Shift.rank, relativeB1.rank, c.rank, a.rank)

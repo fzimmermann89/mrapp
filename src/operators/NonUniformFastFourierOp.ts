@@ -8,6 +8,7 @@ import { LinearOperator } from './LinearOperator.ts'
 
 /** Requested accuracy of the interpolation, which sets the width of the kernel. */
 const TOLERANCE = 1e-6
+/** Largest width of the kernel in grid points. */
 const MAX_WIDTH = 16
 /** Number of joint images, e.g. coils, that one thread of the spreading kernel sums with the same weights. */
 const CHUNK = 4
@@ -51,6 +52,7 @@ function deapodization(n: number, m: number, width: number, beta: number): Float
   })
 }
 
+/** The indices `0, ..., n - 1`. */
 const range = (n: number): number[] => Array.from({ length: n }, (_, k) => k)
 
 /** Offsets of the `width ** rank` grid points of a sample. */
@@ -145,21 +147,39 @@ ${head(width, ['read> Y: array<vec2<f32>', 'read> P: array<f32', 'read> start: a
  * Non-uniform fast Fourier transform of fixed sample positions by gridding.
  *
  * The image is divided by the Fourier transform of a compact kernel, transformed on an oversampled grid and
- * interpolated at the samples with the kernel (type 2). Type 1 is the exact adjoint: the samples are spread to
- * the grid, transformed and divided by the same weights. The samples are sorted by their grid points, which keeps
- * the memory accesses of both kernels local.
+ * interpolated at the samples with the kernel (type 2). Type 1 is the exact adjoint: the samples are spread to the
+ * grid, transformed and divided by the same weights. The samples are sorted by their grid points, which keeps the
+ * memory accesses of both kernels local.
+ *
+ * The kernel is the "exponential of semicircle" kernel of FINUFFT with a width chosen for an accuracy of `1e-6`. This
+ * is the plan behind `NonUniformFastFourierOp`, which handles the layout of images and k-space data.
  */
 export class Nufft {
+  /** Shape `(separate, rank, samples)` of the sample positions. */
   readonly shape: Shape
+  /** Size of the image along the `rank` transformed dimensions. */
   readonly imSize: readonly number[]
+  /** Size of the oversampled grid along the transformed dimensions. */
   readonly grid: number[]
+  /** The transformed dimensions, which are the last `rank` ones. */
   private readonly dims: number[]
+  /** Number of transformed dimensions, and width and shape parameter of the interpolation kernel. */
   private readonly kernel: [rank: number, width: number, beta: number]
+  /**
+   * Sorted sample positions on the grid, their original order, the first sample of each grid cell and the weights of
+   * the deapodization.
+   */
   private readonly buffers: { positions: Tensor; order: Tensor; start: Tensor; deapodization: Tensor }
 
   /**
-   * `omega` holds the sample positions in radians per pixel in C order of `shape = (separate, rank, samples)`.
-   * The transforms are multiplied by `scale`.
+   * @param omega - Sample positions in radians per pixel, i.e. `-pi` to `pi` over the field of view of the image, in C
+   *   order of `shape`.
+   * @param shape - `(separate, rank, samples)`: the number of separate trajectories, of transformed dimensions and of
+   *   samples per trajectory.
+   * @param imSize - Size of the image along the transformed dimensions.
+   * @param oversampling - Ratio of the size of the oversampled grid to the size of the image; has to be larger than
+   *   one.
+   * @param scale - Factor that both transforms are multiplied by.
    */
   constructor(omega: Float64Array, shape: Shape, imSize: readonly number[], oversampling = 2.0, scale = 1) {
     const [nSeparate, rank, nSamples] = shape
@@ -215,7 +235,13 @@ export class Nufft {
     return cat(groups.map((group) => tidy(() => transform(group))), 1)
   }
 
-  /** Samples `(separate, joint, samples)` of the Fourier transform of images `(separate, joint, *imSize)`. */
+  /**
+   * Evaluate the Fourier transform of images at the samples (type 2): `y_j = scale * sum_n x_n exp(-i omega_j . n)`
+   * with `n` centred on the image.
+   *
+   * @param x - Images of shape `(separate, joint, *imSize)`.
+   * @returns Complex samples of shape `(separate, joint, samples)`.
+   */
   type2(x: Tensor): Tensor {
     const { positions, order, deapodization } = this.buffers
     return this.grouped(x, (images) => {
@@ -232,7 +258,12 @@ export class Nufft {
     })
   }
 
-  /** Images `(separate, joint, *imSize)` from samples `(separate, joint, samples)`. Adjoint of `type2`. */
+  /**
+   * Compute images from samples (type 1), the adjoint of `type2`: `x_n = scale * sum_j y_j exp(i omega_j . n)`.
+   *
+   * @param y - Samples of shape `(separate, joint, samples)`.
+   * @returns Complex images of shape `(separate, joint, *imSize)`.
+   */
   type1(y: Tensor): Tensor {
     const { positions, order, start, deapodization } = this.buffers
     return this.grouped(y, (samples) => {
@@ -250,9 +281,10 @@ export class Nufft {
   }
 }
 
-/** A spatial direction by name or as index of the image dimension. */
+/** A spatial direction by name or as index of the image dimension: `'z'` is -3, `'y'` is -2 and `'x'` is -1. */
 export type Direction = 'z' | 'y' | 'x' | -3 | -2 | -1
 
+/** The index of the image dimension of each spelling of a direction. */
 const DIRECTIONS: Record<string, number> = { z: -3, y: -2, x: -1, '-3': -3, '-2': -2, '-1': -1 }
 
 /** Geometry of a `NonUniformFastFourierOp`, computed on the host from the trajectory. */
@@ -267,14 +299,17 @@ export interface NonUniformSampling {
   jointDimsZyx: number[]
   /** k-space dimensions among the last four that share one trajectory. */
   jointDims210: number[]
-  /** Shape of the image and of the encoded k-space along `directionZyx`. */
+  /** Shape of the image along `directionZyx`. */
   imSize: number[]
+  /** Shape of the encoded k-space along `directionZyx`. */
   kSize: number[]
   /** Positions in radians per pixel in C order of `(separate, directions, samples)`. */
   omega: Float64Array
+  /** Oversampling of the grid used for the interpolation. */
   oversampling: number
 }
 
+/** The inverse of a permutation given as negative indices of a tensor with `rank` dimensions. */
 const inverse = (permutation: number[], rank: number): number[] => {
   const order = permutation.map((d) => d + rank)
   return order.map((_, d) => order.indexOf(d))
@@ -283,18 +318,28 @@ const inverse = (permutation: number[], rank: number): number[] => {
 /**
  * Non-Uniform Fast Fourier Operator.
  *
- * Maps images `(*other, coils, z, y, x)` to k-space data `(*other, coils, k2, k1, k0)` at the positions of a
- * trajectory along up to three directions. The transform is scaled to match the orthonormal FFT for Cartesian
- * trajectories. The trajectory may differ along `other` dimensions.
+ * Maps images `(*other, coils, z, y, x)` to k-space data `(*other, coils, k2, k1, k0)` at the positions of a trajectory
+ * along up to three directions. The transform is scaled to match the orthonormal FFT for Cartesian trajectories, which
+ * differs from packages that scale by the size of the oversampled grid. The trajectory may differ along `other`
+ * dimensions.
+ *
+ * Consider `FourierOp` instead: it detects whether a non-uniform or a regular fast Fourier transform is needed and can
+ * be created from k-space data. The operator reads the trajectory during setup and is made with
+ * `await NonUniformFastFourierOp.create(...)`.
  */
 export class NonUniformFastFourierOp extends LinearOperator {
+  /** The adjoint is used as the backward of the forward and the other way round. */
   static override adjointAsBackward = true
+  /** Geometry of the transform, computed from the trajectory. */
   readonly sampling: NonUniformSampling
   /** Scaling `1 / sqrt(prod(kSize))`, independent of the oversampling. */
   readonly scale: number
+  /** Oversampling of the grid used for the interpolation. */
   readonly oversampling: number
+  /** The transform of the flattened data; missing without directions. */
   private readonly plan?: Nufft
 
+  /** Use `NonUniformFastFourierOp.create`. */
   private constructor(sampling: NonUniformSampling) {
     super()
     this.sampling = sampling
@@ -311,10 +356,19 @@ export class NonUniformFastFourierOp extends LinearOperator {
   /**
    * Create the operator for a trajectory.
    *
-   * `direction` lists the directions (`'x'`, `'y'`, `'z'` or -1, -2, -3) of the non-uniform transform.
-   * `reconMatrix` and `encodingMatrix` give the image and k-space size, either as `SpatialDimension`, of which
-   * the values of the directions are used, or with one entry per direction. Any `oversampling` larger than one
-   * works; zero selects the default of two.
+   * @param direction - The directions (`'x'`, `'y'`, `'z'` or -1, -2, -3) along which the non-uniform transform is
+   *   applied. Without directions the operator is the identity.
+   * @param reconMatrix - Size of the reconstructed image. Of a `SpatialDimension` only the values of the directions are
+   *   used; otherwise a list with one entry per direction, in the order of `direction`.
+   * @param encodingMatrix - Size of the encoded k-space, in the same form. The trajectory is in units of its k-space
+   *   points.
+   * @param traj - The k-space trajectory at which the frequencies are sampled, with components of shape
+   *   `(*other, 1, k2, k1, k0)`.
+   * @param oversampling - Oversampling of the grid used for the interpolation. Any value larger than one works; zero
+   *   selects the default of two.
+   * @returns The operator.
+   * @throws If directions repeat, if `oversampling` is not larger than one, if the matrices do not have one entry per
+   *   direction, or if the trajectory does not vary along as many k-space dimensions as there are directions.
    */
   static async create(
     direction: readonly Direction[],
@@ -394,8 +448,13 @@ export class NonUniformFastFourierOp extends LinearOperator {
   }
 
   /**
-   * For data with `rank` dimensions the separate dimensions and the permutation to (separate, joint, transformed)
-   * in image space, and the same in k-space.
+   * Get the separate and joint dimensions for data with `rank` dimensions.
+   *
+   * The trajectory changes along the separate dimensions and is shared along the joint ones, such as the coils.
+   *
+   * @param rank - Number of dimensions of the data.
+   * @returns The separate dimensions in image space, the permutation of image data to (separate, joint, transformed),
+   *   the separate dimensions in k-space and the permutation of k-space data, all as negative indices.
    */
   separateJointDimensions(rank: number): [sepZyx: number[], permuteZyx: number[], sep210: number[], permute210: number[]] {
     const { trajBroadcastShape, jointDimsZyx, jointDims210, directionZyx, dimension210 } = this.sampling
@@ -406,7 +465,12 @@ export class NonUniformFastFourierOp extends LinearOperator {
     return [sepZyx, [...sepZyx, ...jointOther, ...jointDimsZyx, ...directionZyx], sep210, [...sep210, ...jointOther, ...jointDims210, ...dimension210]]
   }
 
-  /** Transform images `(*other, coils, z, y, x)` to k-space `(*other, coils, k2, k1, k0)` (type 2). */
+  /**
+   * Apply the non-uniform fast Fourier transform from image space to k-space (type 2).
+   *
+   * @param x - Coil images with shape `(*other, coils, z, y, x)`.
+   * @returns k-space data at the positions of the trajectory with shape `(*other, coils, k2, k1, k0)`.
+   */
   forward(x: Tensor): Tensor {
     if (!this.plan) return x
     const { trajBroadcastShape, dimension210, imSize } = this.sampling
@@ -417,7 +481,12 @@ export class NonUniformFastFourierOp extends LinearOperator {
     return samples.reshape([...unflattenShape, ...dimension210.map((d) => trajBroadcastShape.at(d)!)]).permute(inverse(permute210, x.rank))
   }
 
-  /** Transform k-space data `(*other, coils, k2, k1, k0)` to images `(*other, coils, z, y, x)` (type 1). */
+  /**
+   * Apply the adjoint non-uniform fast Fourier transform from k-space to image space (type 1).
+   *
+   * @param y - k-space data at the positions of the trajectory with shape `(*other, coils, k2, k1, k0)`.
+   * @returns Coil images on the Cartesian grid with shape `(*other, coils, z, y, x)`.
+   */
   adjoint(y: Tensor): Tensor {
     if (!this.plan) return y
     const { dimension210, imSize } = this.sampling
@@ -429,34 +498,50 @@ export class NonUniformFastFourierOp extends LinearOperator {
   }
 
   /**
-   * The Toeplitz Gram operator `F^H W F`.
+   * Return the Toeplitz Gram operator `F^H W F`.
    *
-   * `weight` are optional density compensation or k-space weights. With a temporal `subspace` basis
-   * `(timepoints, coefficients)`, or an object whose `compressionMatrix` is its adjoint, the Gram operator acts
-   * on coefficient images with the coefficients along `subspaceDim`.
+   * @param options.weight - Optional density compensation or k-space weights `W`, as a tensor or an object such as
+   *   `DcfData` holding them in `data`. They have to be real.
+   * @param options.subspace - Optional temporal subspace basis of shape `(timepoints, coefficients)`, or an object such
+   *   as a `PCACompressionOp` whose `compressionMatrix` is its adjoint. The Gram operator then acts on coefficient
+   *   images.
+   * @param options.subspaceDim - Dimension of the coefficients in the input and output if `subspace` is given. 0 by
+   *   default.
+   * @returns A `NonUniformFastFourierOpGramOp`, or with a subspace a `SubspaceNonUniformFastFourierOpGramOp`.
    */
   toeplitz(options: { weight?: Tensor | { data: Tensor }; subspace?: Tensor | { compressionMatrix: Tensor }; subspaceDim?: number } = {}): LinearOperator {
     if (options.subspace === undefined) return new NonUniformFastFourierOpGramOp(this, options.weight)
     return new SubspaceNonUniformFastFourierOpGramOp(this, options.subspace, options.weight, options.subspaceDim)
   }
 
-  /** The unweighted Toeplitz Gram operator. */
+  /** The unweighted Toeplitz Gram operator `F^H F`. Each access builds a new kernel. */
   override get gram(): LinearOperator {
     return this.toeplitz()
   }
 }
 
-/** Enforce hermitian symmetry of the kernel along its last `rank` dimensions. */
+/**
+ * Enforce hermitian symmetry on a kernel along its last `rank` dimensions: the mean of the kernel and its complex
+ * conjugate mirrored at index zero.
+ *
+ * @param kernel - Kernel with the zero lag at index zero of each of the last `rank` dimensions.
+ * @param rank - Number of dimensions of the symmetry.
+ * @returns The full hermitian kernel in the shape of `kernel`.
+ */
 export function symmetrize(kernel: Tensor, rank: number): Tensor {
   const flipped = range(rank).reduce((x, k) => x.flip(k - rank).roll(1, k - rank), kernel)
   return kernel.add(flipped.conj()).mul(0.5)
 }
 
 /**
- * Convolution kernel of the Gram operator of a non-uniform Fourier transform, already in Fourier space.
+ * Calculate the convolution kernel of the Gram operator of a non-uniform Fourier transform.
  *
- * `weight` are real weights `(separate, joint, samples)`, `omega` the positions in C order of
- * `shape = (separate, rank, samples)`. Returns a real kernel `(separate, joint, *(2 * reconShape))`.
+ * @param weight - Real weights of shape `(separate, joint, samples)`: ones or density compensation weights.
+ * @param omega - Sample positions in radians per pixel in C order of `shape`.
+ * @param shape - `(separate, rank, samples)`.
+ * @param reconShape - Shape of the reconstructed image along the `rank` transformed dimensions.
+ * @returns Real kernel of shape `(separate, joint, *(2 * reconShape))`, already in Fourier space.
+ * @throws If the weights are complex.
  */
 export function gramNufftKernel(weight: Tensor, omega: Float64Array, shape: Shape, reconShape: readonly number[]): Tensor {
   const rank = shape[1]
@@ -486,7 +571,10 @@ export function gramNufftKernel(weight: Tensor, omega: Float64Array, shape: Shap
   })
 }
 
-/** Weights `(separate, joint, samples)` of the samples of `nufftOp`, and the shape to restore the other dimensions. */
+/**
+ * Weights `(separate, joint, samples)` of the samples of `nufftOp`, the shape and the permutation to restore the other
+ * dimensions.
+ */
 function flatWeight(nufftOp: NonUniformFastFourierOp, weight?: Tensor | { data: Tensor }): [Tensor, Shape, number[]] {
   const { trajBroadcastShape, dimension210 } = nufftOp.sampling
   const shape = [...trajBroadcastShape.slice(0, -4), 1, ...trajBroadcastShape.slice(-3)]
@@ -505,17 +593,27 @@ function padEnd(x: Tensor, dims: readonly number[], sizes: readonly number[], si
 }
 
 /**
- * Gram operator `NUFFT.H @ NUFFT` of a `NonUniformFastFourierOp` as a convolution, which is a multiplication in
- * Fourier space (Toeplitz embedding). Use `NonUniformFastFourierOp.gram` or `toeplitz` to create it.
+ * Gram operator `NUFFT.H @ NUFFT` of a `NonUniformFastFourierOp`.
+ *
+ * Uses a convolution, implemented as a multiplication in Fourier space of an image zero padded to twice its size
+ * (Toeplitz embedding), instead of the adjoint after the forward. Use `NonUniformFastFourierOp.gram` or `toeplitz` to
+ * create it.
  */
 export class NonUniformFastFourierOpGramOp extends LinearOperator {
+  /** The operator is its own backward. */
   static override adjointAsBackward = true
   /** Real kernel in Fourier space, or `null` if there is no transform. */
   readonly kernel: Tensor | null = null
+  /** Image dimensions along which the transform is applied. */
   private readonly dims: number[]
+  /** Shape of the image along `dims`. */
   private readonly reconShape: number[]
 
-  /** With `weight`, e.g. density compensation, the operator is `F^H W F`. */
+  /**
+   * @param nufftOp - The non-uniform fast Fourier operator to calculate the Gram operator for.
+   * @param weight - Optional real density compensation weights `W`, as a tensor or an object holding them in `data`.
+   *   With them the operator is `F^H W F`.
+   */
   constructor(nufftOp: NonUniformFastFourierOp, weight?: Tensor | { data: Tensor }) {
     super()
     this.dims = nufftOp.sampling.directionZyx
@@ -531,11 +629,17 @@ export class NonUniformFastFourierOpGramOp extends LinearOperator {
     })
   }
 
-  /** Expected shape of the image. */
+  /** Expected shape of the image, with one for directions without transform. */
   get reconMatrix(): SpatialDimension {
     return SpatialDimension.fromZYX([-3, -2, -1].map((d) => this.reconShape[this.dims.indexOf(d)] ?? 1) as [number, number, number])
   }
 
+  /**
+   * Apply the Gram operator `NUFFT.H @ NUFFT` by a convolution with the precomputed kernel.
+   *
+   * @param x - Coil images with shape `(*other, coils, z, y, x)`.
+   * @returns Images of the same shape.
+   */
   forward(x: Tensor): Tensor {
     if (this.kernel === null) return x
     const kernel = this.kernel
@@ -543,32 +647,51 @@ export class NonUniformFastFourierOpGramOp extends LinearOperator {
     return tidy(() => padEnd(spectrum().ifft(this.dims), this.dims, this.reconShape, -1).copy())
   }
 
+  /**
+   * Apply the Gram operator, which is self-adjoint.
+   *
+   * @param x - Coil images with shape `(*other, coils, z, y, x)`.
+   * @returns Images of the same shape.
+   */
   adjoint(x: Tensor): Tensor {
     return this.forward(x)
   }
 
+  /** The adjoint, which is the operator itself. */
   override get H(): this {
     return this
   }
 }
 
 /**
- * Gram operator of a `NonUniformFastFourierOp` with a trajectory that changes over time, acting on the
- * coefficient images of a temporal subspace.
+ * Subspace Gram operator of a `NonUniformFastFourierOp`.
  *
- * Restricted to one separate trajectory dimension, which is the time.
+ * Acts on the coefficient images of a temporal subspace and applies the compressed normal operator of a non-uniform
+ * Fourier encoding whose trajectory changes over time. The Toeplitz kernel is computed once at construction.
+ *
+ * Restricted to the common MRF case: exactly one separate trajectory dimension, which is the time.
  */
 export class SubspaceNonUniformFastFourierOpGramOp extends LinearOperator {
+  /** The operator is its own backward. */
   static override adjointAsBackward = true
   /** Kernel `(coefficients, coefficients, z, y, x)` in Fourier space, or `null` if there is no transform. */
   readonly kernel: Tensor | null = null
+  /** Image dimensions along which the transform is applied. */
   private readonly dims: number[]
+  /** Shape of the image along `dims`. */
   private readonly reconShape: number[]
+  /** Dimension of the coefficients in the images. */
   private readonly subspaceDim: number
 
   /**
-   * `subspaceBasis` is the temporal basis `(timepoints, coefficients)`, or an object whose `compressionMatrix`
-   * is its adjoint. `subspaceDim` is the dimension of the coefficients in the images.
+   * @param nufftOp - The non-uniform Fourier operator defining the trajectory and the geometry.
+   * @param subspaceBasis - Temporal subspace basis of shape `(timepoints, coefficients)`, or an object such as a
+   *   `PCACompressionOp` whose `compressionMatrix` is its adjoint.
+   * @param weight - Optional real density compensation or k-space weights `W`. With them the operator is the compressed
+   *   `F^H W F`.
+   * @param subspaceDim - Dimension of the coefficients in the input and output.
+   * @throws If the trajectory varies along more than one separate dimension, if the basis has batch dimensions that are
+   *   not singleton, or if its number of time points differs from that of the trajectory.
    */
   constructor(nufftOp: NonUniformFastFourierOp, subspaceBasis: Tensor | { compressionMatrix: Tensor }, weight?: Tensor | { data: Tensor }, subspaceDim = 0) {
     super()
@@ -604,17 +727,28 @@ export class SubspaceNonUniformFastFourierOpGramOp extends LinearOperator {
     })
   }
 
-  /** Number of compressed coefficient channels. */
+  /**
+   * Number of compressed coefficient channels.
+   *
+   * @throws If there is no direction with a non-uniform transform.
+   */
   get nCoefficients(): number {
     if (this.kernel === null) throw new Error('nCoefficients is undefined if there are no NUFFT axes.')
     return this.kernel.shape[0]
   }
 
-  /** Expected shape of the image. */
+  /** Expected shape of the image, with one for directions without transform. */
   get reconMatrix(): SpatialDimension {
     return SpatialDimension.fromZYX([-3, -2, -1].map((d) => this.reconShape[this.dims.indexOf(d)] ?? 1) as [number, number, number])
   }
 
+  /**
+   * Apply the compressed Toeplitz Gram operator.
+   *
+   * @param x - Subspace coefficient images with the coefficients along `subspaceDim`.
+   * @returns Coefficient images of the same shape.
+   * @throws If the number of coefficients of `x` differs from that of the basis.
+   */
   forward(x: Tensor): Tensor {
     if (this.kernel === null) return x
     const coefficients = x.moveaxis(this.subspaceDim, 0)
@@ -629,10 +763,17 @@ export class SubspaceNonUniformFastFourierOpGramOp extends LinearOperator {
     })
   }
 
+  /**
+   * Apply the compressed Toeplitz Gram operator, which is self-adjoint.
+   *
+   * @param x - Subspace coefficient images with the coefficients along `subspaceDim`.
+   * @returns Coefficient images of the same shape.
+   */
   adjoint(x: Tensor): Tensor {
     return this.forward(x)
   }
 
+  /** The adjoint, which is the operator itself. */
   override get H(): this {
     return this
   }

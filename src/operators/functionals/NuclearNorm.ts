@@ -28,10 +28,10 @@ function scaleSingularValues(x: Tensor, factor: (s: Tensor) => Tensor): Tensor {
 }
 
 /**
- * Weighted nuclear norm: the sum of the singular values of the matrices in the last two dimensions of
- * `x - target`, times `|weight|`, summed or averaged over `dims` (by default all leading dimensions).
+ * Weighted nuclear norm: the sum of the singular values of the matrices in the last two dimensions of `x - target`,
+ * times `|weight|`, summed or averaged over `dims` (by default all leading dimensions).
  *
- * `weight` and `sigma` hold one value per matrix, broadcastable to `(*other, 1, 1)`.
+ * `weight` and `sigma` hold one value per matrix, broadcastable to `(*other, 1, 1)`. The functional is differentiable.
  */
 export class NuclearNorm extends ElementaryProximableFunctional {
   /** The outer dimensions, the weights `|weight| / n` of shape `(*other, 1, 1)` and the broadcast target. */
@@ -48,6 +48,14 @@ export class NuclearNorm extends ElementaryProximableFunctional {
     return { outer, weight, target: expand(this.target, x.shape) }
   }
 
+  /**
+   * Compute the weighted nuclear norm.
+   *
+   * @param x - Matrices of shape `(*other, n, m)`.
+   * @returns The sum, or with `divideByN` the mean, over `dims` of `|weight|` times the sum of the singular values of
+   *   each matrix. With `keepdim` the reduced and the two matrix dimensions are kept with size one.
+   * @throws If `x` has fewer than two dimensions or if `dims` contains one of the two matrix dimensions.
+   */
   forward(x: Tensor): Tensor {
     const { outer, weight, target } = this.prepare(x)
     let value = singularValues(x.sub(target)).sum(-1).mul(weight.squeeze([-2, -1]))
@@ -56,7 +64,16 @@ export class NuclearNorm extends ElementaryProximableFunctional {
     return value
   }
 
-  /** Soft thresholding of the singular values of `x - target` by `sigma * |weight| / n`. */
+  /**
+   * Apply the proximal mapping: soft thresholding of the singular values of `x - target` by `sigma * |weight| / n`,
+   * where `n` is the number of matrices along `dims` with `divideByN` and one otherwise.
+   *
+   * @param x - Matrices of shape `(*other, n, m)`.
+   * @param sigma - Scaling factor, real and positive, broadcastable to `(*other, 1, 1)`.
+   * @returns `target + U diag(max(s - threshold, 0)) Vh` for the singular value decomposition `U diag(s) Vh` of
+   *   `x - target`.
+   * @throws If `sigma` is a negative number or a complex tensor.
+   */
   prox(x: Tensor, sigma: number | Tensor = 1): Tensor {
     throwIfNegativeOrComplex(sigma)
     const { weight, target } = this.prepare(x)
@@ -66,7 +83,16 @@ export class NuclearNorm extends ElementaryProximableFunctional {
     return where(threshold.eq(0), x, scaleSingularValues(x.sub(target), shrink).add(target))
   }
 
-  /** Projection of `x - sigma * target` onto the ball of radius `|weight| / n` of the spectral norm. */
+  /**
+   * Apply the proximal mapping of the convex conjugate: the projection of `x - sigma * target` onto the ball of radius
+   * `|weight| / n` of the spectral norm, which clips the singular values.
+   *
+   * @param x - Matrices of shape `(*other, n, m)`.
+   * @param sigma - Scaling factor, real and positive, broadcastable to `(*other, 1, 1)`. Where it is zero, `x` is
+   *   returned.
+   * @returns `U diag(min(s, radius)) Vh` for the singular value decomposition `U diag(s) Vh` of `x - sigma * target`.
+   * @throws If `sigma` is a negative number or a complex tensor.
+   */
   override proxConvexConj(x: Tensor, sigma: number | Tensor = 1): Tensor {
     throwIfNegativeOrComplex(sigma)
     const { weight: radius, target } = this.prepare(x)

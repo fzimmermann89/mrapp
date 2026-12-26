@@ -14,8 +14,11 @@ import { LinearOperator } from './LinearOperator.ts'
  * points, i.e. a Cartesian trajectory of an encoding matrix `n` covers `-n/2, ..., n/2 - 1`.
  */
 export interface KTrajectoryLike {
+  /** Coordinate along z. */
   kz: Tensor
+  /** Coordinate along y. */
   ky: Tensor
+  /** Coordinate along x. */
   kx: Tensor
 }
 
@@ -23,8 +26,10 @@ export interface KTrajectoryLike {
  * Cartesian Sampling Operator.
  *
  * Selects the acquired points `(*other, coils, k2, k1, k0)` from a sorted Cartesian k-space
- * `(*other, coils, k2_enc, k1_enc, k0_enc)` based on the trajectory. The adjoint sorts the data into the
- * Cartesian grid; repeated samples are summed and points that were not acquired are zero.
+ * `(*other, coils, k2_enc, k1_enc, k0_enc)` based on the trajectory. The adjoint sorts the data into the Cartesian
+ * grid; repeated samples are summed and points that were not acquired are zero.
+ *
+ * The operator reads the trajectory during setup and is made with `await CartesianSamplingOp.create(...)`.
  */
 export class CartesianSamplingOp extends LinearOperator {
   /** Broadcast shape of the trajectory, `(*other, 1, k2, k1, k0)`. */
@@ -40,6 +45,7 @@ export class CartesianSamplingOp extends LinearOperator {
   /** Positions of the acquired points inside the encoding matrix, if some are outside. */
   private readonly insideEncodingMatrixIdx: Tensor | null
 
+  /** Use `CartesianSamplingOp.create`. */
   private constructor(
     trajectoryShape: Shape,
     sortedGridShape: SpatialDimension,
@@ -60,8 +66,13 @@ export class CartesianSamplingOp extends LinearOperator {
   /**
    * Create the operator for a trajectory.
    *
-   * Only the values of `encodingMatrix` in directions with a Cartesian trajectory are used; they give the shape
-   * of the sorted k-space. The broadcast shape of the trajectory is the shape of the acquired data.
+   * Points of the trajectory outside of the encoding matrix are ignored, with a warning.
+   *
+   * @param encodingMatrix - Shape of the encoded k-space. Only the values in directions with a Cartesian trajectory are
+   *   used; they give the shape of the sorted k-space, the domain of the operator.
+   * @param traj - The k-space trajectory describing at which frequencies data is sampled. Its broadcast shape is the
+   *   shape of the acquired data, the range of the operator.
+   * @returns The sampling operator.
    */
   static async create(encodingMatrix: SpatialDimension, traj: KTrajectory): Promise<CartesianSamplingOp> {
     const typeKzyx = await traj.typeAlongKzyx()
@@ -117,7 +128,15 @@ export class CartesianSamplingOp extends LinearOperator {
     return fn(flat).unflatten(-1, [...sizes, ...shape]).moveaxis(moved, varying)
   }
 
-  /** Select the acquired points from the sorted k-space `(*other, coils, k2_enc, k1_enc, k0_enc)`. */
+  /**
+   * Select the acquired k-space points from the sorted k-space.
+   *
+   * @param x - k-space, fully sampled or zero filled and sorted in the Cartesian dimensions, with shape
+   *   `(*other, coils, k2_enc, k1_enc, k0_enc)`.
+   * @returns The selected k-space data in the acquired shape `(*other, coils, k2, k1, k0)` described by the trajectory.
+   *   Points outside of the encoding matrix are zero.
+   * @throws If the last three dimensions of `x` are not `sortedGridShape`.
+   */
   forward(x: Tensor): Tensor {
     if (this.sortedGridShape.zyx.some((n, d) => n !== x.shape.at(d - 3))) throw new Error('k-space data shape mismatch')
     if (!this.needsIndexing) return x
@@ -129,7 +148,14 @@ export class CartesianSamplingOp extends LinearOperator {
     return xReshaped
   }
 
-  /** Sort acquired data `(*other, coils, k2, k1, k0)` into the Cartesian k-space, zero filling other points. */
+  /**
+   * Sort acquired data into the Cartesian k-space.
+   *
+   * @param y - k-space data in the acquired shape `(*other, coils, k2, k1, k0)`.
+   * @returns k-space data sorted into the grid `(*other, coils, k2_enc, k1_enc, k0_enc)`. Points that were not acquired
+   *   are zero and repeated samples are summed.
+   * @throws If the last three dimensions of `y` are not those of the trajectory.
+   */
   adjoint(y: Tensor): Tensor {
     if (this.trajectoryShape.slice(-3).some((n, d) => n !== y.shape.at(d - 3))) throw new Error('k-space data shape mismatch')
     if (!this.needsIndexing) return y
@@ -150,36 +176,65 @@ export class CartesianSamplingOp extends LinearOperator {
 /**
  * Cartesian Masking Operator.
  *
- * The composition `CartesianSamplingOp.H @ CartesianSamplingOp`, which weights the points of a sorted Cartesian
- * k-space by their sampling counts.
+ * The composition `CartesianSamplingOp.H @ CartesianSamplingOp`, which weights the points of a sorted Cartesian k-space
+ * by their sampling counts and so sets all points that were not sampled to zero.
  */
 export class CartesianMaskingOp extends LinearOperator {
   /** Sampling counts that broadcast with `(*other, coils, k2_enc, k1_enc, k0_enc)`, or `null` for no masking. */
   readonly mask: Tensor | null
 
+  /**
+   * @param mask - Sampling counts that broadcast with `(*other, coils, k2_enc, k1_enc, k0_enc)`, or `null` for an
+   *   operator that does nothing.
+   */
   constructor(mask: Tensor | null) {
     super()
     this.mask = mask && mask.cast('float32')
   }
 
+  /**
+   * Create the masking operator for a trajectory.
+   *
+   * @param traj - The k-space trajectory.
+   * @param encodingMatrix - Shape of the encoded k-space.
+   * @returns The Gram operator of the `CartesianSamplingOp` of the trajectory.
+   */
   static async fromTrajectory(traj: KTrajectory, encodingMatrix: SpatialDimension): Promise<CartesianMaskingOp> {
     return CartesianMaskingOp.fromSamplingOp(await CartesianSamplingOp.create(encodingMatrix, traj))
   }
 
-  /** The Gram operator of `samplingOp`. Dimensions along which the sampling does not change are singleton. */
+  /**
+   * Create the masking operator of a sampling operator.
+   *
+   * @param samplingOp - The Cartesian sampling operator.
+   * @returns Its Gram operator. Dimensions of the mask along which the sampling does not change are singleton.
+   */
   static fromSamplingOp(samplingOp: CartesianSamplingOp): CartesianMaskingOp {
     return new CartesianMaskingOp(samplingOp.mask)
   }
 
+  /**
+   * Apply the mask.
+   *
+   * @param x - Sorted k-space data with shape `(*other, coils, k2_enc, k1_enc, k0_enc)`.
+   * @returns `x` multiplied with the sampling counts, or `x` itself without a mask.
+   */
   forward(x: Tensor): Tensor {
     if (this.mask === null) return x
     return x.mul(this.mask)
   }
 
+  /**
+   * Apply the mask. The operator is self-adjoint, as the mask is real.
+   *
+   * @param y - Sorted k-space data.
+   * @returns `y` multiplied with the sampling counts.
+   */
   adjoint(y: Tensor): Tensor {
     return this.forward(y)
   }
 
+  /** The adjoint, which is the operator itself. */
   override get H(): this {
     return this
   }

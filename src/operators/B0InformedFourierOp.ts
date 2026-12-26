@@ -5,16 +5,22 @@ import { LinearOperator } from './LinearOperator.ts'
  * Base class of the B0-informed Fourier operators.
  *
  * Accounts for off-resonance by a separable approximation of the phase accumulated during the readout:
- * `sum_l temporalBasis[l] * F(spatialBasis[l] * x)`. Base of the multi-frequency interpolation, the time-segmented
- * and the conjugate phase operator.
+ * `sum_l temporalBasis[l] * F(spatialBasis[l] * x)`. Base of the Multi-Frequency Interpolation, the Time-Segmented
+ * Reconstruction and the Conjugate Phase Fourier operators, which differ in the bases.
  */
 export abstract class B0InformedFourierOp extends LinearOperator {
+  /** The underlying Fourier operator without off-resonance. */
   readonly fourierOp: LinearOperator
   /** Spatial basis `(l, ..., z, y, x)`. */
   readonly spatialBasis: Tensor
   /** Temporal basis `(l, samples)` along the readout k0. */
   readonly temporalBasis: Tensor
 
+  /**
+   * @param fourierOp - The underlying Fourier operator.
+   * @param spatialBasis - Spatial basis with shape `(l, ..., z, y, x)`.
+   * @param temporalBasis - Temporal basis with shape `(l, samples)` along the readout k0.
+   */
   constructor(fourierOp: LinearOperator, spatialBasis: Tensor, temporalBasis: Tensor) {
     super()
     this.fourierOp = fourierOp
@@ -22,14 +28,24 @@ export abstract class B0InformedFourierOp extends LinearOperator {
     this.temporalBasis = temporalBasis
   }
 
-  /** Transform images `(..., coils, z, y, x)` to k-space `(..., coils, k2, k1, k0)` with off-resonance. */
+  /**
+   * Apply the B0-informed Fourier transform, from images to k-space with off-resonance.
+   *
+   * @param x - Images with shape `(..., coils, z, y, x)`.
+   * @returns k-space data with shape `(..., coils, k2, k1, k0)`.
+   */
   forward(x: Tensor): Tensor {
     const imgWeighted = einsum('... z y x, l ... z y x -> l ... z y x', x, this.spatialBasis)
     const kWeighted = this.fourierOp.forward(imgWeighted)
     return einsum('l ... z y x, l x -> ... z y x', kWeighted, this.temporalBasis)
   }
 
-  /** Transform k-space data `(..., coils, k2, k1, k0)` to images `(..., coils, z, y, x)`. */
+  /**
+   * Apply the adjoint of the B0-informed Fourier operator, from k-space to images.
+   *
+   * @param y - k-space data with shape `(..., coils, k2, k1, k0)`.
+   * @returns Images with shape `(..., coils, z, y, x)`.
+   */
   adjoint(y: Tensor): Tensor {
     const kWeighted = einsum('... z y x, l x -> l ... z y x', y, this.temporalBasis.conj())
     const imgWeighted = this.fourierOp.adjoint(kWeighted)
@@ -55,13 +71,26 @@ const phaseBasis = (a: Tensor, b: Tensor): Tensor => polar(1, a.reshape([a.size,
 /**
  * Multi-Frequency Interpolation (MFI) B0-informed Fourier operator.
  *
- * Approximates the off-resonance phase with discrete frequency bins and linear interpolation of the image
- * between the bins (Man, Pauly, Macovski, Magn Reson Med 1997).
+ * Approximates the off-resonance phase with discrete frequency bins and linear interpolation of the image between the
+ * bins [1].
+ *
+ * The operator reads the off-resonance map during setup and is made with `await MultiFrequencyFourierOp.create(...)`.
+ *
+ * References:
+ * - [1] Man LC, Pauly JM, Macovski A. Multifrequency interpolation for fast off-resonance correction. Magn Reson Med.
+ *   1997;37(5):785-792.
  */
 export class MultiFrequencyFourierOp extends B0InformedFourierOp {
   /**
-   * `b0Map` is the off-resonance in Hz `(..., z, y, x)`, `readoutTimes` the time of each readout sample in s
-   * `(samples,)`. The centres of up to `nBins` frequency bins are quantiles of the map.
+   * Create the operator.
+   *
+   * @param fourierOp - The underlying Fourier operator.
+   * @param b0Map - Off-resonance map in Hz with shape `(..., z, y, x)`.
+   * @param readoutTimes - Time of each readout sample in s, with shape `(samples,)`.
+   * @param options.nBins - Number of frequency bins, 32 by default. Their centres are quantiles of the map; equal
+   *   quantiles give one bin.
+   * @returns The operator.
+   * @throws If `nBins` is not positive.
    */
   static async create(fourierOp: LinearOperator, b0Map: Tensor, readoutTimes: Tensor, options: { nBins?: number } = {}): Promise<MultiFrequencyFourierOp> {
     const { nBins = 32 } = options
@@ -90,14 +119,29 @@ export class MultiFrequencyFourierOp extends B0InformedFourierOp {
 /**
  * Time-Segmented Reconstruction (TSR) B0-informed Fourier operator.
  *
- * Approximates the phase with time segments of the readout and least squares optimal temporal interpolators
- * (Noll et al., IEEE Trans Med Imaging 1991).
+ * Approximates the phase by dividing the readout into time segments and using least squares optimal interpolators for
+ * the temporal components [1].
+ *
+ * The operator reads the off-resonance map and the readout times during setup and is made with
+ * `await TimeSegmentedFourierOp.create(...)`.
+ *
+ * References:
+ * - [1] Noll DC, Meyer CH, Pauly JM, Nishimura DG, Macovski A. A homogeneity correction method for magnetic resonance
+ *   imaging with time-varying gradients. IEEE Trans Med Imaging. 1991;10(4):629-637.
  */
 export class TimeSegmentedFourierOp extends B0InformedFourierOp {
   /**
-   * `b0Map` is the off-resonance in Hz `(..., z, y, x)`, `readoutTimes` the time of each readout sample in s
-   * `(samples,)`. The interpolators between `nSegments` time segments are fitted at up to `nDesignFrequencies`
-   * quantiles of the map. They are the minimum norm solution up to single precision.
+   * Create the operator.
+   *
+   * @param fourierOp - The underlying Fourier operator.
+   * @param b0Map - Off-resonance map in Hz with shape `(..., z, y, x)`.
+   * @param readoutTimes - Time of each readout sample in s, with shape `(samples,)`.
+   * @param options.nSegments - Number of time segments, 32 by default. They are equally spaced from the first to the
+   *   last readout time.
+   * @param options.nDesignFrequencies - Number of frequencies for the least squares design of the interpolators, 64 by
+   *   default. They are quantiles of the map. The interpolators are the minimum norm solution up to single precision.
+   * @returns The operator.
+   * @throws If `nSegments` is not positive.
    */
   static async create(
     fourierOp: LinearOperator,
@@ -126,13 +170,18 @@ export class TimeSegmentedFourierOp extends B0InformedFourierOp {
 /**
  * Conjugate Phase (CP) B0-informed Fourier operator.
  *
- * Evaluates the phase exactly with one Fourier transform per readout sample, which is very expensive
- * (Maeda, Sano, Yokoyama, IEEE Trans Med Imaging 1988).
+ * Evaluates the phase accumulation exactly, without a separable approximation, with one Fourier transform per readout
+ * sample, which is very expensive [1].
+ *
+ * References:
+ * - [1] Maeda A, Sano K, Yokoyama T. Reconstruction by two-dimensional time phase correction. IEEE Trans Med Imaging.
+ *   1988;7(1):26-31.
  */
 export class ConjugatePhaseFourierOp extends B0InformedFourierOp {
   /**
-   * `b0Map` is the off-resonance in Hz `(..., z, y, x)`, `readoutTimes` the time of each readout sample in s
-   * `(samples,)`.
+   * @param fourierOp - The underlying Fourier operator.
+   * @param b0Map - Off-resonance map in Hz with shape `(..., z, y, x)`.
+   * @param readoutTimes - Time of each readout sample in s, with shape `(samples,)`.
    */
   constructor(fourierOp: LinearOperator, b0Map: Tensor, readoutTimes: Tensor) {
     super(fourierOp, phaseBasis(readoutTimes, b0Map.mul(2 * Math.PI)), eye(readoutTimes.size, 'complex64'))

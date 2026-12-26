@@ -4,16 +4,21 @@ import { LinearOperator } from './LinearOperator.ts'
 import { waveletFilters } from './wavelets.ts'
 import type { WaveletType } from './wavelets.ts'
 
+/** Options of `WaveletOp`. */
 export interface WaveletOpOptions {
   /**
    * Shape of the domain along `dims`, with even sizes. Without it the shape is taken from the input of the
    * forward operator and the adjoint is not available.
    */
   domainShape?: readonly number[]
-  /** One to three dimensions along which the wavelets are calculated. */
+  /** One to three dimensions along which the wavelets are calculated. By default the last two. */
   dims?: readonly number[]
+  /** Name of the wavelet, `'db4'` by default. */
   waveletName?: WaveletType
-  /** Highest wavelet level. By default the highest possible level for the domain shape, which has to be at least one. */
+  /**
+   * Highest wavelet level. By default the highest possible level for the domain shape, which has to be at least one. 0
+   * gives the identity.
+   */
   level?: number
 }
 
@@ -25,25 +30,40 @@ function maxLevel(sizes: readonly number[], filterLength: number): number {
 /**
  * Multi-level discrete wavelet transform with zero padding at the boundaries.
  *
- * The forward operator replaces the dimensions `dims` by a single dimension at the position of the first of
- * them. It holds the flattened coefficients `[a, d_n, ..., d_1]` in 1D, `[aa, ad_n, da_n, dd_n, ..., dd_1]` in 2D
- * and `[aaa, aad_n, ada_n, add_n, daa_n, dad_n, dda_n, ddd_n, ..., ddd_1]` in 3D, where `a` are approximation
- * and `d` detail coefficients along each dimension and the index is the level. Real and imaginary parts of
- * complex data are transformed separately.
+ * The forward operator replaces the dimensions `dims` by a single dimension at the position of the first of them. It
+ * holds the flattened coefficients `[a, d_n, ..., d_1]` in 1D, `[aa, ad_n, da_n, dd_n, ..., ad_1, da_1, dd_1]` in 2D
+ * and `[aaa, aad_n, ada_n, add_n, daa_n, dad_n, dda_n, ddd_n, ..., ddd_1]` in 3D, where `a` are approximation and `d`
+ * detail coefficients along each dimension and the index is the level. Real and imaginary parts of complex data are
+ * transformed separately.
+ *
+ * The adjoint is the reconstruction, which is only the adjoint for orthogonal wavelets.
  */
 export class WaveletOp extends LinearOperator {
+  /** Shape of the domain along `dims`, if given. */
   readonly domainShape?: readonly number[]
+  /** Dimensions along which the wavelets are calculated. */
   readonly dims: readonly number[]
+  /** Name of the wavelet. */
   readonly waveletName: WaveletType
+  /** Highest wavelet level, or `undefined` for the highest possible one. */
   readonly level?: number
+  /** Number of detail bands per level: 1 in 1D, 3 in 2D and 7 in 3D. */
   readonly nWaveletDirections: number
   /** Shape of each block of coefficients in the order of the stacked output, if `domainShape` is given. */
   readonly coefficientsShape?: number[][]
+  /** Length of the decomposition filters. */
   private readonly decLen: number
+  /** Whether the reconstruction is the adjoint of the decomposition. */
   private readonly orthogonal: boolean
   /** Low and high pass filters of shape `(2, 1, length)` of the decomposition, whose adjoint is the reconstruction. */
   private readonly filters: Tensor
 
+  /**
+   * @param options - Domain shape, dimensions, wavelet and level.
+   * @throws If wavelets are requested along fewer than one or more than three dimensions, if `dims` and `domainShape`
+   *   differ in length, if a size of `domainShape` is odd, if `level` is negative, or if the domain is too small for
+   *   one level and no level is given. A level above the highest one without boundary effects only logs a warning.
+   */
   constructor(options: WaveletOpOptions = {}) {
     super()
     const { domainShape, dims = [-2, -1], waveletName = 'db4', level } = options
@@ -101,7 +121,18 @@ export class WaveletOp extends LinearOperator {
     return this.dims.map((_, j) => this.dims.length - 1 - j)
   }
 
-  /** Wavelet coefficients of `x` stacked along the first of the wavelet dimensions. */
+  /**
+   * Apply the wavelet decomposition.
+   *
+   * Calculates the wavelet coefficients of `x` along `dims`. The coefficients of all levels and directions are
+   * flattened and stacked along a single dimension.
+   *
+   * @param x - Input data, e.g. an image.
+   * @returns The wavelet coefficients, with the dimensions `dims` replaced by one dimension at the position of the
+   *   first of them.
+   * @throws If the dimensions in `dims` are not unique for the rank of `x`, or if the shape of `x` along `dims` differs
+   *   from `domainShape`.
+   */
   forward(x: Tensor): Tensor {
     const n = this.dims.length
     const dims = this.normalizedDims(x.rank)
@@ -123,7 +154,18 @@ export class WaveletOp extends LinearOperator {
     return stacked.moveaxis(-1, Math.min(...dims))
   }
 
-  /** Reconstruction from stacked wavelet coefficients. The adjoint for orthogonal wavelets. */
+  /**
+   * Apply the inverse wavelet transform to stacked wavelet coefficients.
+   *
+   * This reconstruction is the adjoint of the forward for orthogonal wavelets. For biorthogonal wavelets it is not, and
+   * the method throws.
+   *
+   * @param coefficientsStack - Wavelet coefficients stacked along one dimension at the position of the first of the
+   *   wavelet dimensions, as returned by `forward`.
+   * @returns The reconstructed data with `domainShape` along `dims`.
+   * @throws If `domainShape` was not given, if the wavelet is biorthogonal and the level is not 0, if the dimensions
+   *   are not unique, or if the number of coefficients does not match the domain shape.
+   */
   adjoint(coefficientsStack: Tensor): Tensor {
     if (this.level !== 0 && !this.orthogonal) throw new Error('Biorthogonal wavelet reconstruction is not the linear adjoint.')
     if (this.domainShape === undefined) throw new Error('Adjoint requires to define the domainShape')

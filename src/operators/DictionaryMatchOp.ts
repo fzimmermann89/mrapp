@@ -8,11 +8,22 @@ export type GeneratingFunction = Operator<Tensor[]> | ((...x: Tensor[]) => Tenso
 /** Largest number of similarities, signals times entries, that `DictionaryMatchOp` computes at once. */
 const MAX_SIMILARITIES = 2 ** 25
 
+/**
+ * A signal model as a function of its parameters that returns the signal.
+ *
+ * @param f - An operator, whose `forward` is called, or a function, which is returned as it is.
+ * @returns The function.
+ */
 export const asFunction = (f: GeneratingFunction): ((...x: Tensor[]) => Tensor) => (f instanceof Operator ? (...x) => f.forward(...x) : f)
 
 /**
- * The entries `added` joined to the kept entries `old` of a dictionary along the last dimension, as a kept tensor.
+ * Join new entries to the kept entries of a dictionary along the last dimension.
+ *
  * Both arguments are disposed: `step` and `tidy` leave kept tensors alone.
+ *
+ * @param old - The kept entries, or `undefined` for an empty dictionary.
+ * @param added - The entries to add.
+ * @returns The joined entries as a kept tensor.
  */
 export function extendDictionary(old: Tensor | undefined, added: Tensor): Tensor {
   if (!old) return keep(added)
@@ -24,26 +35,38 @@ export function extendDictionary(old: Tensor | undefined, added: Tensor): Tensor
 /**
  * Dictionary matching, for example for magnetic resonance fingerprinting.
  *
- * Finds the dictionary entry `d` that maximises the absolute normalised dot product `|d / |d| . y / |y||` with
- * the signal `y` and returns the parameters `x` of the signal model that generated it, `d = d(x)`.
- * Entries are added with `append`. The operator is not differentiable.
+ * Performs absolute normalised dot product matching: finds the dictionary entry `d` that maximises
+ * `|d / |d| . y / |y||` for the signal `y` and returns the parameters `x` of the signal model that generated it,
+ * `d = d(x)`.
+ *
+ * The operator is constructed with a signal model. Entries are then added with `append`, which evaluates the model at
+ * the given parameters. `forward` matches signals and returns the parameters of the matching entries. The operator is
+ * not differentiable, and the signal to match must not require gradients.
  */
 export class DictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
   /** Parameters of the entries, each of shape `(entries)`, without the scaling parameter. */
   x: Tensor[] = []
   /** Normalised signals of the entries with shape `(m, entries)`. */
   y?: Tensor
+  /**
+   * Reciprocal norms of the signals of the entries before normalisation, with shape `(entries)`. Only stored with a
+   * scaling parameter.
+   */
   inverseNormY?: Tensor
+  /** Number of signals matched at once. Reduce it to save memory. */
   batchSize: number
+  /** The signal model as a function. */
   private readonly f: (...x: Tensor[]) => Tensor
+  /** Position of the scaling parameter among the parameters of the model, or `null`. */
   private readonly indexOfScalingParameter: number | null
 
   /**
-   * `generatingFunction` is a signal model with n inputs.
-   *
-   * Matching is insensitive to the scale of the signal. If the model has a scaling parameter, such as `m0` of
-   * `InversionRecovery`, give its position as `indexOfScalingParameter` and it is computed after the matching;
-   * otherwise the value returned for it is meaningless. `batchSize` is the number of signals matched at once.
+   * @param generatingFunction - Signal model with n inputs that returns a signal of shape `(m, ...)`.
+   * @param options.indexOfScalingParameter - Position of a scaling parameter among the parameters of the model.
+   *   Normalised dot product matching is insensitive to the scale of the signal. If the model has a scaling parameter,
+   *   such as the equilibrium magnetization `m0` of `InversionRecovery` with the parameters `[m0, t1]` and the index 0,
+   *   give its position and it is computed after the matching; otherwise the value returned for it is meaningless.
+   * @param options.batchSize - Number of signals matched at once, `1024 * 1024` by default. Reduce it to save memory.
    */
   constructor(generatingFunction: GeneratingFunction, options: { indexOfScalingParameter?: number | null; batchSize?: number } = {}) {
     super()
@@ -53,10 +76,14 @@ export class DictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
   }
 
   /**
-   * Add the signals of the model at the points `x` to the dictionary. The n tensors broadcast.
+   * Add entries to the dictionary: the signals of the model at the points `x`.
    *
-   * Throws if a signal has a norm that is zero or not finite, and then leaves the dictionary unchanged. The check
-   * reads a value back, so this is async.
+   * The check of the norms reads a value back, so this is async.
+   *
+   * @param x - The points at which the model is evaluated: n tensors for a model with n inputs. They broadcast. The
+   *   value given for a scaling parameter is ignored.
+   * @returns This operator.
+   * @throws If a signal has a norm that is zero or not finite. The dictionary is then left unchanged.
    */
   async append(...x: Tensor[]): Promise<this> {
     const [xList, y, inverseNormY, valid] = tidy(() => {
@@ -87,11 +114,17 @@ export class DictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
   }
 
   /**
-   * Parameters of the best matching entries for signals of shape `(m, ...)`; each has shape `(...)`.
+   * Match signals to the dictionary by the absolute normalised dot product.
    *
-   * With `indexOfScalingParameter` the scaling parameter is estimated and inserted at its position. The signals
-   * are matched in chunks of at most `batchSize`, and of fewer if the similarities of a chunk with all entries
-   * would exceed `MAX_SIMILARITIES` values.
+   * For each signal the entry of the dictionary with the highest similarity is found and the parameters that generated
+   * it are returned. With `indexOfScalingParameter` the scaling parameter is estimated and inserted at its position.
+   * The signals are matched in chunks of at most `batchSize`, and of fewer if the similarities of a chunk with all
+   * entries would exceed `MAX_SIMILARITIES` values.
+   *
+   * @param inputSignal - Signals of shape `(m, ...)`, where `m` is the signal dimension, e.g. the number of time
+   *   points, and `(...)` are batch dimensions.
+   * @returns The parameters of the best matching entries, one tensor of shape `(...)` per parameter of the model.
+   * @throws If the dictionary is empty or if `inputSignal` requires gradients.
    */
   forward(inputSignal: Tensor): Tensor[] {
     const dictionary = this.y

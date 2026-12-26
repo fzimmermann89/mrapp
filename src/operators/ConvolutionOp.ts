@@ -2,14 +2,23 @@ import { adjointPadNd, conv, convTranspose, normalizeDim, padNd } from '../tenso
 import type { PadMode, Tensor } from '../tensor/index.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
+/** Options of `ConvolutionOp`. */
 export interface ConvolutionOpOptions {
-  /** Spatial dimensions, in the order of the spatial dimensions of the kernel. By default the last ones. */
+  /**
+   * Spatial dimensions of the input, in the order of the spatial dimensions of the kernel. By default the last ones.
+   */
   dims?: readonly number[]
-  /** Dimension of the input and output channels, distinct from `dims`. */
+  /** Dimension of the input and output channels, distinct from `dims`. 0 by default. */
   channelDim?: number
-  /** Cross-correlation as in PyTorch (default). `false` gives the mathematical convolution with a reversed kernel. */
+  /**
+   * Cross-correlation as in PyTorch (default `true`). `false` gives the mathematical convolution with a reversed
+   * kernel.
+   */
   correlation?: boolean
-  /** Boundary padding: zeros (`'constant'`), mirrored, repeated edge or periodic values. */
+  /**
+   * Boundary padding: zeros (`'constant'`), mirrored (`'reflect'`), repeated edge (`'replicate'`) or periodic
+   * (`'circular'`) values. `'circular'` by default.
+   */
   padMode?: PadMode
 }
 
@@ -24,12 +33,23 @@ export interface ConvolutionOpOptions {
 export class ConvolutionOp extends LinearOperator {
   /** Kernel with shape `(outChannels, inChannels, *kernelSize)`. */
   readonly kernel: Tensor
+  /** Spatial dimensions of the input, in the order of the spatial dimensions of the kernel. */
   readonly dims: readonly number[]
+  /** Dimension of the input and output channels. */
   readonly channelDim: number
+  /** Whether the kernel is applied as a cross-correlation instead of a convolution. */
   readonly correlation: boolean
+  /** Boundary padding. */
   readonly padMode: PadMode
+  /** Padding before and after each spatial dimension: half the size of the kernel. */
   private readonly pad: [number, number][]
 
+  /**
+   * @param kernel - Kernel with shape `(outChannels, inChannels, *kernelSize)` and odd spatial sizes.
+   * @param options - Dimensions, kind of the filter and boundary padding.
+   * @throws If the kernel has no spatial dimension, a channel dimension of size zero or an even spatial size, if
+   *   `padMode` is unknown or if `dims` does not hold one dimension per spatial dimension of the kernel.
+   */
   constructor(kernel: Tensor, options: ConvolutionOpOptions = {}) {
     super()
     if (kernel.rank < 3 || kernel.shape.slice(0, 2).includes(0)) {
@@ -60,14 +80,26 @@ export class ConvolutionOp extends LinearOperator {
     return [weight, { dims, channelDim }]
   }
 
-  /** Apply the filter bank to `x` with `kernel.shape[1]` channels along `channelDim`. */
+  /**
+   * Apply the filter bank.
+   *
+   * @param x - Input with `kernel.shape[1]` channels along `channelDim`.
+   * @returns Output with `kernel.shape[0]` channels along `channelDim` and the spatial sizes of `x`.
+   * @throws If the number of channels of `x` does not match the kernel or if `channelDim` is one of `dims`.
+   */
   forward(x: Tensor): Tensor {
     const [weight, layout] = this.setup(x, this.kernel.shape[1], 'Input channel size must match kernel.shape[1]')
     if (this.padMode === 'constant') return conv(x, weight, { ...layout, padding: this.pad })
     return conv(padNd(x, this.pad, { dims: layout.dims, mode: this.padMode }), weight, layout)
   }
 
-  /** Apply the Hermitian adjoint to `y` with `kernel.shape[0]` channels along `channelDim`. */
+  /**
+   * Apply the Hermitian adjoint of the filter bank, including the adjoint of the padding.
+   *
+   * @param y - Input with `kernel.shape[0]` channels along `channelDim`.
+   * @returns Output with `kernel.shape[1]` channels along `channelDim` and the spatial sizes of `y`.
+   * @throws If the number of channels of `y` does not match the kernel or if `channelDim` is one of `dims`.
+   */
   adjoint(y: Tensor): Tensor {
     const [weight, layout] = this.setup(y, this.kernel.shape[0], 'Adjoint input channel size must match kernel.shape[0]')
     const outputSize = layout.dims.map((d) => y.shape[d])

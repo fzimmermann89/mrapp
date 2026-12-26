@@ -10,14 +10,19 @@ import { IdentityOp, LinearOperator } from './LinearOperator.ts'
  * adjoint restores the original layout, even if a projection has changed the number of columns.
  */
 export class CasoratiOp extends LinearOperator {
+  /** Sizes of the dimensions that are combined into the rows of the matrices. */
   readonly domainSize: readonly number[]
+  /** The joint dimensions followed by the column dimension, in the layout of the input. */
   private readonly source: number[]
+  /** The last dimensions, to which `source` is moved before the rows are merged. */
   private readonly destination: number[]
 
   /**
-   * `dim` is the input dimension that indexes the matrix columns, e.g. time or coils. `domainSize` holds the
-   * sizes of the dimensions `jointDims` that are combined into rows, by default the last ones. All other
-   * dimensions keep their order as batch dimensions.
+   * @param dim - The input dimension that indexes the matrix columns, e.g. time or coils.
+   * @param domainSize - Sizes of the dimensions `jointDims` that are combined into rows.
+   * @param jointDims - The dimensions that are combined into rows, by default the last `domainSize.length` ones. All
+   *   other dimensions keep their order as batch dimensions.
+   * @throws If a size is negative or if `jointDims` and `domainSize` differ in length.
    */
   constructor(dim: number, domainSize: readonly number[], jointDims?: readonly number[]) {
     super()
@@ -29,7 +34,13 @@ export class CasoratiOp extends LinearOperator {
     this.destination = this.source.map((_, k) => k - this.source.length)
   }
 
-  /** Form matrices of shape `(*batch, prod(domainSize), columns)`. */
+  /**
+   * Form the Casorati matrices.
+   *
+   * @param x - Tensor with `domainSize` along the joint dimensions.
+   * @returns Matrices of shape `(*batch, prod(domainSize), columns)`.
+   * @throws If the shape of `x` along the joint dimensions is not `domainSize`.
+   */
   forward(x: Tensor): Tensor {
     const moved = x.moveaxis(this.source, this.destination)
     const batch = moved.shape.slice(0, moved.rank - this.source.length)
@@ -40,14 +51,21 @@ export class CasoratiOp extends LinearOperator {
     return reshapeBroadcasted(moved, [...batch, sizeOf(rows), moved.shape.at(-1)!])
   }
 
-  /** Split the rows and restore the original order of dimensions. */
+  /**
+   * Split the rows into the joint dimensions and restore the original order of dimensions.
+   *
+   * @param x - Matrices of shape `(*batch, prod(domainSize), columns)`. The number of columns may differ from that of
+   *   the forward input.
+   * @returns Tensor in the layout of the forward input.
+   * @throws If `x` does not have `prod(domainSize)` rows.
+   */
   adjoint(x: Tensor): Tensor {
     if (x.rank < 2 || x.shape.at(-2) !== sizeOf(this.domainSize)) throw new Error('Expected matrices with prod(domainSize) rows')
     const split = x.reshape([...x.shape.slice(0, -2), ...this.domainSize, x.shape.at(-1)!])
     return split.moveaxis(this.destination, this.source)
   }
 
-  /** Rearranging entries preserves inner products. */
+  /** The Gram operator, which is the identity: rearranging entries preserves inner products. */
   override get gram(): IdentityOp {
     return new IdentityOp()
   }

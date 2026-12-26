@@ -2,19 +2,31 @@ import { Tensor, broadcastTensors, isComplex, zerosLike } from '../../tensor/ind
 import { Operator } from '../Operator.ts'
 import { localSum, windowOf } from './localSum.ts'
 
+/** How the correlation is reduced: `'full'`, `'volume'` or `'none'`. */
 type Reduction = 'full' | 'volume' | 'none'
 
+/** Options of `ncc3d` and `NCC`. */
 export interface NCCOptions {
-  /** Nonnegative weight or mask, broadcastable to the target. */
+  /**
+   * Nonnegative weight or mask, broadcastable to the target. With windows, only windows that are fully inside its
+   * support count.
+   */
   weight?: Tensor
-  /** Size of the local windows. Without it the correlation is global over `(z, y, x)`. */
+  /**
+   * Size of the rectangular sliding windows of a local correlation. Along dimensions of size one the window has size
+   * one. Without it the correlation is global over `(z, y, x)`.
+   */
   windowSize?: number
-  /** `'full'` averages over everything, `'volume'` over each volume, `'none'` returns the map of the windows. */
+  /**
+   * `'full'` (default) returns the scalar mean over the volumes, `'volume'` one value per volume, and `'none'` the map
+   * of the windows of a local correlation or, for a global one, the same as `'volume'`.
+   */
   reduction?: Reduction
-  /** Lower bound of the denominators. */
+  /** Small positive constant that bounds the denominators from below, `1e-12` by default. */
   eps?: number
 }
 
+/** The dimensions (z, y, x) of a volume. */
 const VOLUME = [-3, -2, -1]
 
 /** Weighted average over the windows of each volume and, for `'full'`, the mean over the volumes. */
@@ -25,6 +37,7 @@ function reduceMap(nccMap: Tensor, windowWeight: Tensor, reduction: Reduction, e
   return volume
 }
 
+/** Global normalized cross-correlation of real volumes, without windows. */
 function globalNcc3d(target: Tensor, prediction: Tensor, weight: Tensor | undefined, reduction: Reduction, eps: number): Tensor {
   const window = weight?.cast('float32') ?? zerosLike(target).add(1)
   const sum = window.sum(VOLUME, true).clamp(eps)
@@ -38,6 +51,7 @@ function globalNcc3d(target: Tensor, prediction: Tensor, weight: Tensor | undefi
   return reduceMap(nccMap, window.mean(VOLUME, true), reduction, eps)
 }
 
+/** Local normalized cross-correlation of real volumes in sliding windows. */
 function windowedNcc3d(
   target: Tensor,
   prediction: Tensor,
@@ -65,12 +79,19 @@ function windowedNcc3d(
 }
 
 /**
- * Global or local normalized cross-correlation of `target` and `prediction` of shape `(*other, z, y, x)`.
+ * Compute the global or local normalized cross-correlation (NCC) of two tensors of shape `(*other, z, y, x)`.
  *
- * For complex inputs it is the mean of the correlations of the real and the imaginary parts. `'none'` returns
- * shape `(*other)` without windows and `(*other, z', y', x')` with windows, `'volume'` returns `(*other)`.
- * Windows that are not fully inside the support of `weight` do not count. The weight is not checked for negative
- * values.
+ * The correlation is the covariance of target and prediction divided by the product of their standard deviations, over
+ * the volume or within each window. For complex inputs it is the mean of the correlations of the real and the imaginary
+ * parts. The weight is not checked for negative values.
+ *
+ * @param target - Ground truth tensor of shape `(*other, z, y, x)`, or broadcastable with `prediction`.
+ * @param prediction - Predicted tensor.
+ * @param options - Weight, window size, reduction and `eps`.
+ * @returns A scalar for `'full'` and `(*other)` for `'volume'`. `'none'` returns `(*other)` without windows and the map
+ *   `(*other, z', y', x')` of the windows with them.
+ * @throws If the inputs have fewer than three dimensions, if `windowSize` or `eps` is not positive, or if `reduction`
+ *   is unknown.
  */
 export function ncc3d(target: Tensor, prediction: Tensor, options: NCCOptions = {}): Tensor {
   const { weight, windowSize, reduction = 'full', eps = 1e-12 } = options
@@ -87,17 +108,33 @@ export function ncc3d(target: Tensor, prediction: Tensor, options: NCCOptions = 
   return globalNcc3d(t, p, w, reduction, eps)
 }
 
-/** Normalized cross-correlation of the input with `target`, global or in local windows, optionally masked. */
+/**
+ * (Masked) global or local normalized cross-correlation of the input with a target. See `ncc3d`.
+ *
+ * The value is 1 for inputs that are a positive affine function of the target. To use it as a loss, negate it.
+ */
 export class NCC extends Operator<[Tensor]> {
+  /** Target volume with shape `(*other, z, y, x)`. */
   target: Tensor
+  /** Weight, window size, reduction and `eps`. */
   readonly options: NCCOptions
 
+  /**
+   * @param target - Target volume with at least three dimensions, `(*other, z, y, x)`.
+   * @param options - Weight, window size, reduction and `eps`.
+   */
   constructor(target: Tensor, options: NCCOptions = {}) {
     super()
     this.target = target
     this.options = options
   }
 
+  /**
+   * Calculate the normalized cross-correlation between the input and the target.
+   *
+   * @param x - Prediction, broadcastable with the target.
+   * @returns The correlation, in the shape given by the reduction: a scalar for `'full'`.
+   */
   forward(x: Tensor): Tensor {
     return ncc3d(this.target, x, this.options)
   }

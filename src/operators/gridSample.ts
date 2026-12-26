@@ -3,44 +3,71 @@ import { defineKernels, kernelHead, product, run } from '../backend/device.ts'
 import { Tensor, cast, contiguous, isComplex, record, sizeOf, tensor, tidy, wgslType } from '../tensor/index.ts'
 import type { DType, Shape } from '../tensor/index.ts'
 
+/**
+ * Interpolation between the pixels of the input: `'bilinear'` (trilinear in 3D), `'nearest'` or `'bicubic'` (2D only).
+ */
 export type InterpolationMode = 'bilinear' | 'nearest' | 'bicubic'
+/**
+ * How the input is continued outside of its extent: with zeros, with the values of its border, or reflected at its
+ * border.
+ */
 export type PaddingMode = 'zeros' | 'border' | 'reflection'
 
+/** Options of the sampling, with the names and meaning of `torch.nn.functional.grid_sample`. */
 export interface GridSampleOptions {
-  /** `bilinear` is trilinear in 3D, `bicubic` is only supported in 2D. */
+  /**
+   * Interpolation mode, `'bilinear'` by default. `'bilinear'` is trilinear in 3D, `'bicubic'` is only supported in 2D.
+   */
   interpolationMode?: InterpolationMode
-  /** How the input is continued outside of its extent. */
+  /** How the input is continued outside of its extent, `'zeros'` by default. */
   paddingMode?: PaddingMode
-  /** If true, the grid values -1 and 1 are the centers of the corner pixels, otherwise their outer edges. */
+  /** If true (default), the grid values -1 and 1 are the centers of the corner pixels, otherwise their outer edges. */
   alignCorners?: boolean
 }
 
+/** The checked options of a sampling together with the dimension of its grid. */
 export interface GridSampleSpec {
+  /** Number of spatial dimensions, 2 or 3. */
   dim: number
+  /** Interpolation mode. */
   mode: InterpolationMode
+  /** Padding mode. */
   padding: PaddingMode
+  /** Whether the grid values -1 and 1 are the centers of the corner pixels. */
   align: boolean
 }
 
 /** Samples ordered by the input cell they fall into; needed to apply the adjoint of a sampling. */
 export interface GridSampleTable {
-  /** Sample positions within their batch, ordered by cell. */
+  /** Sample positions within their batch, ordered by cell. An `int32` tensor. */
   order: Tensor
-  /** Where the samples of each cell start in `order`. */
+  /** Where the samples of each cell start in `order`. An `int32` tensor with one entry per cell and a final one. */
   start: Tensor
   /** Spatial shape of the sampled input. */
   inputShape: Shape
 }
 
+/** Number of input pixels per dimension that one sample reads. */
 const TAPS = { nearest: 1, bilinear: 2, bicubic: 4 }
 /** Cells around an input cell whose samples can reach it, relative to the cell. */
 const REACH = { nearest: [-1, 0], bilinear: [-1, 0], bicubic: [-2, 2] }
+/** Number of cells added on each side of the input, for samples outside of it. */
 const margin = (mode: InterpolationMode): number => (mode === 'bicubic' ? 3 : 2)
 
-// Layout of the meta buffer behind the header of `run`.
+/** Positions of the values in the meta buffer behind the header of `run`. */
 const [CHANNELS, SAMPLES, BATCH, SIZE, OFFSET_A, OFFSET_GRID, OFFSET_B, ALIGN, PADDING, MAPS] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13]
+/** The padding modes in the order of their numbers in the meta buffer. */
 const PADDINGS: PaddingMode[] = ['zeros', 'border', 'reflection']
 
+/**
+ * Check the options of a sampling for a grid and fill in their defaults.
+ *
+ * @param grid - The grid of shape `(..., dim)`, a `float32` tensor.
+ * @param options - Interpolation mode, padding mode and corner alignment.
+ * @returns The options together with the dimension of the grid.
+ * @throws If the grid is not `float32`, if its last dimension is not 2 or 3, if a mode is unknown, or for bicubic
+ *   interpolation in 3D.
+ */
 export function gridSampleSpec(grid: Tensor, options: GridSampleOptions): GridSampleSpec {
   const { interpolationMode: mode = 'bilinear', paddingMode: padding = 'zeros', alignCorners: align = true } = options
   const dim = grid.shape.at(-1)!
@@ -52,6 +79,7 @@ export function gridSampleSpec(grid: Tensor, options: GridSampleOptions): GridSa
   return { dim, mode, padding, align }
 }
 
+/** `f(d)` for each of `dim` dimensions, joined. */
 const each = (dim: number, f: (d: number) => string, separator = '\n  '): string => Array.from({ length: dim }, (_, d) => f(d)).join(separator)
 
 /** Nested loops over the interpolation taps `k0, k1, ...` of all dimensions around `body`. */
@@ -152,9 +180,16 @@ function meta(spec: GridSampleSpec, channels: number, samples: number, inputShap
 
 /** The dimensions and interpolation modes that exist, and each with the dtypes of the images. */
 const SPECS: [number, InterpolationMode][] = product([2, 3], ['nearest', 'bilinear', 'bicubic'] as InterpolationMode[]).filter(([dim, mode]) => dim === 2 || mode !== 'bicubic')
+/** Each of `specs` with the dtypes `float32` and `complex64` of the images. */
 const typed = (specs = SPECS): [number, InterpolationMode, DType][] => specs.flatMap(([dim, mode]) => (['float32', 'complex64'] as DType[]).map((dtype): [number, InterpolationMode, DType] => [dim, mode, dtype]))
 
-/** For each element of the broadcast batch `full`, the flat index of the element of the batch `own` it reads. */
+/**
+ * For each element of the broadcast batch `full`, the flat index of the element of the batch `own` it reads.
+ *
+ * @param own - Batch shape of a tensor, which broadcasts to `full`.
+ * @param full - The broadcast batch shape.
+ * @returns One index into the flattened batch `own` per element of the flattened batch `full`.
+ */
 export function batchMap(own: Shape, full: Shape): number[] {
   const lead = full.length - own.length
   return Array.from({ length: sizeOf(full) }, (_, n) => {
@@ -169,8 +204,10 @@ export function batchMap(own: Shape, full: Shape): number[] {
   })
 }
 
+/** The indices `0, ..., n - 1`. */
 const identity = (n: number): number[] => Array.from({ length: n }, (_, i) => i)
 
+/** Kernels that sample images at a grid. */
 const forwardKernel = defineKernels('gridSample:forward', typed(), (dim, mode, dtype) => {
   const type = wgslType(dtype)
   return `${common(dim, mode)}
@@ -188,8 +225,14 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<${type}>;
 })
 
 /**
- * Sample `x` of shape `(batchX, channels, *spatial)` at `grid` of shape `(batchGrid, *samples, dim)`. Batch `n` of
- * the result reads the batches `xMap[n]` and `gridMap[n]`.
+ * Sample images at a grid, without recording a gradient.
+ *
+ * @param x - Images of shape `(batchX, channels, *spatial)`, real or complex.
+ * @param grid - Grid of shape `(batchGrid, *samples, dim)`.
+ * @param xMap - For each batch of the result the batch of `x` it reads.
+ * @param gridMap - For each batch of the result the batch of `grid` it reads.
+ * @param spec - The checked options.
+ * @returns The samples with shape `(xMap.length, channels, *samples)`.
  */
 export function sampleKernel(x: Tensor, grid: Tensor, xMap: number[], gridMap: number[], spec: GridSampleSpec): Tensor {
   // copies of views that are not contiguous are only needed by the kernel
@@ -208,6 +251,7 @@ export function sampleKernel(x: Tensor, grid: Tensor, xMap: number[], gridMap: n
   })
 }
 
+/** Kernels that gather, for each pixel of the image, the samples that read it. */
 const adjointKernelOf = defineKernels('gridSample:adjoint', typed(), (dim, mode, dtype) => {
   const type = wgslType(dtype)
   const [low, high] = REACH[mode]
@@ -243,8 +287,15 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> Y: array<${type}>;
 })
 
 /**
- * Adjoint of `sampleKernel` with respect to `x`: distributes `y` of shape `(batchY, channels, *samples)` onto images
- * of shape `(batch, channels, *inputShape)`.
+ * Apply the adjoint of `sampleKernel` with respect to `x`, without recording a gradient.
+ *
+ * @param y - Values at the samples, with shape `(batchY, channels, *samples)`.
+ * @param grid - Grid of shape `(batchGrid, *samples, dim)`.
+ * @param table - The table of the grid from `tableKernel`.
+ * @param yMap - For each batch of the result the batch of `y` it reads.
+ * @param gridMap - For each batch of the result the batch of `grid` it reads.
+ * @param spec - The checked options.
+ * @returns Images of shape `(yMap.length, channels, *table.inputShape)`.
  */
 export function adjointKernel(y: Tensor, grid: Tensor, table: GridSampleTable, yMap: number[], gridMap: number[], spec: GridSampleSpec): Tensor {
   // copies of views that are not contiguous are only needed by the kernel
@@ -270,6 +321,7 @@ export function adjointKernel(y: Tensor, grid: Tensor, table: GridSampleTable, y
   })
 }
 
+/** Kernels of the derivative of a bilinear sampling by its grid. */
 const gridKernel = defineKernels(
   'gridSample:grid',
   typed(SPECS.filter(([, mode]) => mode === 'bilinear')),
@@ -324,6 +376,7 @@ function gridGradKernel(x: Tensor, grid: Tensor, gradOutput: Tensor, spec: GridS
 
 /** The cells depend on the mode only through their margin, which nearest and bilinear share. */
 const binMode = (mode: InterpolationMode): InterpolationMode => (mode === 'nearest' ? 'bilinear' : mode)
+/** Kernels that compute the cell of each sample. */
 const binKernelOf = defineKernels('gridSample:bin', SPECS.filter(([, mode]) => mode === binMode(mode)), (dim, mode) => {
   const bins = Array.from({ length: dim }, (_, d) => `bin(G[g + ${dim - 1 - d}], M[${SIZE + d}])`).reduce((acc, b, d) => `(${acc}) * (M[${SIZE + d}] + 2 * MARGIN) + ${b}`, `i / M[${SAMPLES}]`)
   return `${common(dim, mode)}
@@ -346,7 +399,14 @@ function binKernel(grid: Tensor, inputShape: Shape, spec: GridSampleSpec): Tenso
   })
 }
 
-/** Build the table for the adjoint of sampling images of spatial shape `inputShape` at `grid` of shape `(batch, *samples, dim)`. */
+/**
+ * Build the table for the adjoint of a sampling. Reads the cells of the samples back once.
+ *
+ * @param grid - Grid of shape `(batch, *samples, dim)`.
+ * @param inputShape - Spatial shape of the sampled images; its last `dim` entries are used.
+ * @param spec - The checked options.
+ * @returns The samples ordered by the input cell they fall into.
+ */
 export async function tableKernel(grid: Tensor, inputShape: Shape, spec: GridSampleSpec): Promise<GridSampleTable> {
   const shape = inputShape.slice(-spec.dim)
   const binned = binKernel(grid.detach(), shape, spec)
@@ -363,6 +423,10 @@ export async function tableKernel(grid: Tensor, inputShape: Shape, spec: GridSam
   return { order: tensor(order), start: tensor(start), inputShape: shape }
 }
 
+/**
+ * Throw unless `image` is `(batch, channels, *spatial)` and `grid` is `(batch, *samples, dim)` with the same batch
+ * size.
+ */
 function checkShapes(image: Tensor, grid: Tensor, dim: number): void {
   if (image.rank !== dim + 2 || grid.rank !== dim + 2) {
     throw new Error(`For a ${dim}D sampling, the image has to be (batch, channels, *spatial) and the grid (batch, *samples, ${dim})`)
@@ -371,22 +435,31 @@ function checkShapes(image: Tensor, grid: Tensor, dim: number): void {
 }
 
 /**
- * Table that the adjoint of sampling at `grid` needs, which is also the gradient of `gridSample` with respect to its
- * input. Reads the grid back once.
+ * Build the table that the adjoint of sampling at `grid` needs. The adjoint is also the gradient of `gridSample` with
+ * respect to its input. Reads the grid back once.
  *
- * `grid` has shape `(batch, *samples, 2 | 3)` and `inputShape` is the spatial shape of the sampled images.
+ * @param grid - Grid of shape `(batch, *samples, 2 | 3)`.
+ * @param inputShape - Spatial shape of the sampled images.
+ * @param options - The options of the sampling.
+ * @returns The table for `gridSampleAdjoint` and for the `table` option of `gridSample`.
  */
 export function gridSampleTable(grid: Tensor, inputShape: Shape, options: GridSampleOptions = {}): Promise<GridSampleTable> {
   return tableKernel(grid, inputShape, gridSampleSpec(grid, options))
 }
 
 /**
- * Sample `input` of shape `(batch, channels, y, x)` or `(batch, channels, z, y, x)` at the positions `grid` of shape
- * `(batch, *samples, 2 | 3)`, as `torch.nn.functional.grid_sample`. Returns `(batch, channels, *samples)`.
+ * Sample images at the positions of a grid with interpolation, as `torch.nn.functional.grid_sample`.
  *
  * The last dimension of the grid holds the normalised coordinates in the order (x, y) or (x, y, z), from -1 to 1 over
  * the input. Differentiable with respect to `grid` for bilinear interpolation. The gradient with respect to `input`
  * needs the `table` from `gridSampleTable` for the same grid.
+ *
+ * @param input - Images of shape `(batch, channels, y, x)` or `(batch, channels, z, y, x)`, real or complex.
+ * @param grid - Positions of shape `(batch, *samples, 2 | 3)`.
+ * @param options - The options of the sampling, and `table` for the gradient with respect to `input`.
+ * @returns The samples with shape `(batch, channels, *samples)`.
+ * @throws If the shapes or options are not supported, and in the backward pass if a required table is missing or the
+ *   gradient with respect to the grid is requested for another interpolation than bilinear.
  */
 export function gridSample(input: Tensor, grid: Tensor, options: GridSampleOptions & { table?: GridSampleTable } = {}): Tensor {
   const spec = gridSampleSpec(grid, options)
@@ -408,8 +481,15 @@ export function gridSample(input: Tensor, grid: Tensor, options: GridSampleOptio
 }
 
 /**
- * Adjoint of `gridSample` with respect to its input: maps `y` of shape `(batch, channels, *samples)` to
- * `(batch, channels, *table.inputShape)`. Differentiable with respect to `y`, and to `grid` for bilinear interpolation.
+ * Apply the adjoint of `gridSample` with respect to its input.
+ *
+ * Differentiable with respect to `y`, and with respect to `grid` for bilinear interpolation.
+ *
+ * @param y - Values at the samples, with shape `(batch, channels, *samples)`.
+ * @param grid - Positions of shape `(batch, *samples, 2 | 3)`.
+ * @param table - The table from `gridSampleTable` for the same grid and options.
+ * @param options - The options of the sampling.
+ * @returns Images of shape `(batch, channels, *table.inputShape)`.
  */
 export function gridSampleAdjoint(y: Tensor, grid: Tensor, table: GridSampleTable, options: GridSampleOptions = {}): Tensor {
   const spec = gridSampleSpec(grid, options)

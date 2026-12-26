@@ -5,11 +5,17 @@ import { asFunction, extendDictionary } from './DictionaryMatchOp.ts'
 import type { GeneratingFunction } from './DictionaryMatchOp.ts'
 import { Operator } from './Operator.ts'
 
-/** Prior of the parameters for `DifferentiableDictionaryMatchOp`. */
+/** Prior of the parameters and the kind of result of `DifferentiableDictionaryMatchOp.forward`. */
 export interface DictionaryMatchOptions {
-  /** Prior means, one per returned parameter, broadcastable to the shape `(...)` of the batch. */
+  /**
+   * Prior means, one per returned parameter, broadcastable to the shape `(...)` of the batch. Has to be given together
+   * with `priorPrecision`.
+   */
   prior?: Tensor[]
-  /** Diagonal prior precisions, one per returned parameter or one for all; finite, real and not negative. */
+  /**
+   * Diagonal prior precisions, one per returned parameter or one for all; finite, real and not negative, and
+   * broadcastable to the shape of the batch.
+   */
   priorPrecision?: Tensor[] | Tensor
   /** Also return the approximation of the signal. */
   returnSignal?: boolean
@@ -18,9 +24,13 @@ export interface DictionaryMatchOptions {
 /**
  * Dictionary matching followed by one Gauss-Newton step, for example for magnetic resonance fingerprinting.
  *
- * Finds the dictionary entry `d` that maximises the absolute normalised dot product `|d / |d| . y / |y||` with
- * the signal `y` and uses its parameters as support point of a linear approximation of the signal model, whose
- * Jacobians are computed in `append`. The refinement is differentiable in the signal; the lookup is not.
+ * Performs absolute normalised dot product matching: finds the dictionary entry `d` that maximises
+ * `|d / |d| . y / |y||` for the signal `y` and uses the parameters `x` that generated it, `d = d(x)`, as support point
+ * of a linear approximation of the signal model.
+ *
+ * The operator is constructed with a signal model. Entries are then added with `append`, which evaluates the model and
+ * its Jacobian at the given parameters. The Gauss-Newton refinement is differentiable in the signal; the lookup
+ * (argmax) is not.
  */
 export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
   /** Parameters of the entries, each of shape `(entries)`, without the scaling parameter. */
@@ -29,17 +39,23 @@ export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]
   y?: Tensor
   /** Derivatives of the signals with respect to each parameter in `x`, each of shape `(m, entries)`. */
   partials: Tensor[] = []
+  /** Norms of the signals of the entries before normalisation, with shape `(entries)`. */
   normY?: Tensor
+  /** Number of signals matched at once. Reduce it to save memory. */
   batchSize: number
+  /** The signal model as a function. */
   private readonly f: (...x: Tensor[]) => Tensor
+  /** Position of the scaling parameter among the parameters of the model, or `null`. */
   private readonly indexOfScalingParameter: number | null
 
   /**
-   * `generatingFunction` is a signal model with n inputs.
-   *
-   * Matching is insensitive to the scale of the signal. If the model has a scaling parameter, such as `m0` of
-   * `InversionRecovery`, give its position as `indexOfScalingParameter` and it is computed after the matching;
-   * otherwise the value returned for it is meaningless. `batchSize` is the number of signals matched at once.
+   * @param generatingFunction - Signal model with n inputs that returns a signal of shape `(m, ...)`. It has to be
+   *   differentiable in forward mode.
+   * @param options.indexOfScalingParameter - Position of a scaling parameter among the parameters of the model.
+   *   Normalised dot product matching is insensitive to the scale of the signal. If the model has a scaling parameter,
+   *   such as the equilibrium magnetization `m0` of `InversionRecovery` with the parameters `[m0, t1]` and the index 0,
+   *   give its position and it is computed after the matching; otherwise the value returned for it is meaningless.
+   * @param options.batchSize - Number of signals matched at once, `64 * 1024` by default. Reduce it to save memory.
    */
   constructor(generatingFunction: GeneratingFunction, options: { indexOfScalingParameter?: number | null; batchSize?: number } = {}) {
     super()
@@ -48,7 +64,14 @@ export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]
     this.batchSize = options.batchSize ?? 64 * 1024
   }
 
-  /** Add the signals of the model at the points `x` to the dictionary. The n tensors broadcast. */
+  /**
+   * Add entries to the dictionary: the signals of the model at the points `x` and their derivatives with respect to
+   * each parameter except the scaling parameter.
+   *
+   * @param x - The points at which the model is evaluated: n tensors for a model with n inputs. They broadcast. The
+   *   value given for a scaling parameter is ignored.
+   * @returns This operator.
+   */
   append(...x: Tensor[]): this {
     const [xList, partials, y, normY] = tidy(() => {
       let scalingPosition: number | null = null
@@ -78,12 +101,21 @@ export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]
   }
 
   /**
-   * Match signals of shape `(m, ...)`, optionally with a prior, and refine the parameters of the best entries
-   * with one Gauss-Newton step.
+   * Match signals, optionally with a prior, and refine the parameters of the best entries with one Gauss-Newton step
+   * that uses the stored Jacobians.
    *
-   * Returns the parameters, each of shape `(...)`, and with `returnSignal` the tuple of the parameters and the
-   * approximation of the signal. Real parameters get real updates; complex parameters, including the scaling
-   * parameter, are refined in their real and imaginary direction.
+   * With a prior the entry is chosen by the similarity minus the precision weighted squared distance of its parameters
+   * to the prior means, and the Gauss-Newton step includes the prior. Real parameters get real updates; complex
+   * parameters, including the scaling parameter, are refined in their real and imaginary direction.
+   *
+   * @param inputSignal - Signals of shape `(m, ...)`, where `m` is the signal dimension, e.g. the number of time
+   *   points, and `(...)` are batch dimensions.
+   * @param options - Prior means and precisions, and whether the approximation of the signal is returned.
+   * @returns The parameters, one tensor of shape `(...)` per parameter of the model, with the scaling parameter at its
+   *   position. With `returnSignal` the pair of the parameters and the linear approximation of the signal in the shape
+   *   of `inputSignal`.
+   * @throws If the dictionary is empty, if only one of `prior` and `priorPrecision` is given, or if they do not match
+   *   the parameters in number or dtype.
    */
   forward(inputSignal: Tensor, options?: DictionaryMatchOptions & { returnSignal?: false }): Tensor[]
   forward(inputSignal: Tensor, options: DictionaryMatchOptions & { returnSignal: true }): [Tensor[], Tensor]

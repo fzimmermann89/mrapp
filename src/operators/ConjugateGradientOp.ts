@@ -6,30 +6,45 @@ import { LinearOperator } from './LinearOperator.ts'
 import type { LinearOperatorMatrix } from './LinearOperatorMatrix.ts'
 import { Operator } from './Operator.ts'
 
+/** Options of `ConjugateGradientOp`. */
 export interface ConjugateGradientOpOptions {
-  /** Tolerance of the residual relative to the norm of the right hand side. */
+  /** Tolerance of the residual relative to the norm of the right hand side, `1e-6` by default. */
   tolerance?: number
+  /** Number of iterations of the conjugate gradient method, 100 by default. */
   maxIterations?: number
 }
 
 /**
- * Solves the linear positive semidefinite system `A x = b` with the conjugate gradient method.
+ * Solves the linear positive semidefinite system `A x = b` with the conjugate gradient method, where `A` is a linear
+ * operator or a matrix of linear operators and `b` a list of tensors.
  *
- * Operator and right hand side are given as factory functions of the parameters passed to `forward`:
- * `operatorFactory` returns a linear operator or a matrix of operators and `rhsFactory` a list of tensors. For
- * `min_x ||A x - y||^2 + alpha ||x - x0||^2` these are `(alpha, x0, y) => A.gram.add(alpha)` and
+ * Operator and right hand side are given as factory functions of the parameters passed to `forward`: `operatorFactory`
+ * returns a linear operator or a matrix of operators and `rhsFactory` a list of tensors. For the regularized least
+ * squares problem `min_x ||A x - y||_2^2 + alpha ||x - x0||_2^2` the normal equations are
+ * `(A^H A + alpha I) x = A^H y + alpha x0`, and the factories are `(alpha, x0, y) => A.gram.add(alpha)` and
  * `(alpha, x0, y) => [A.adjoint(y).add(x0.mul(alpha))]`.
  *
- * The solution has no gradient with respect to the parameters. As an operator cannot read the residual back,
- * `forward` always runs `maxIterations` iterations, of which those after reaching the tolerance change nothing;
- * choose it as small as convergence allows.
+ * The solution has no gradient with respect to the parameters: unlike the Python operator there is no backward pass by
+ * implicit differentiation. As an operator cannot read the residual back, `forward` always runs `maxIterations`
+ * iterations, of which those after reaching the tolerance change nothing; choose it as small as convergence allows.
  */
 export class ConjugateGradientOp extends Operator<Tensor[], Tensor[]> {
+  /** Returns the operator `A` for the parameters. */
   readonly operatorFactory: (...parameters: Tensor[]) => LinearOperator | LinearOperatorMatrix
+  /** Returns the right hand side `b` for the parameters, as a list of tensors. */
   readonly rhsFactory: (...parameters: Tensor[]) => Tensor[]
+  /** Tolerance of the residual relative to the norm of the right hand side. */
   readonly tolerance: number
+  /** Number of iterations. */
   readonly maxIterations: number
 
+  /**
+   * @param operatorFactory - Function of the parameters that returns the operator `A`, a `LinearOperator` or a
+   *   `LinearOperatorMatrix`.
+   * @param rhsFactory - Function of the parameters that returns the right hand side `b` as a list of tensors: one
+   *   tensor for a `LinearOperator` and one per row for a matrix.
+   * @param options - Tolerance and number of iterations.
+   */
   constructor(
     operatorFactory: (...parameters: Tensor[]) => LinearOperator | LinearOperatorMatrix,
     rhsFactory: (...parameters: Tensor[]) => Tensor[],
@@ -42,12 +57,26 @@ export class ConjugateGradientOp extends Operator<Tensor[], Tensor[]> {
     this.maxIterations = options.maxIterations ?? 100
   }
 
-  /** The solution of the system for the given parameters, one tensor per right hand side. */
+  /**
+   * Solve the linear system with the conjugate gradient method, starting from zero.
+   *
+   * @param parameters - The parameters passed to the factory functions of the operator and the right hand side.
+   * @returns The solution of the system as a list with one tensor per tensor of the right hand side. It is detached
+   *   from the parameters.
+   * @throws If the operator is a `LinearOperator` and the right hand side is not a single tensor.
+   */
   forward(...parameters: Tensor[]): Tensor[] {
     return this.solve(parameters)
   }
 
-  /** As `forward`, with the warm start `initialValue` instead of zero. */
+  /**
+   * Solve the linear system as `forward` does, with an optional warm start.
+   *
+   * @param parameters - The parameters passed to the factory functions, as one list.
+   * @param initialValue - Start of the iteration, one tensor per tensor of the right hand side. Zero by default.
+   * @returns The solution of the system as a list of tensors.
+   * @throws If the operator is a `LinearOperator` and the right hand side or the initial value is not a single tensor.
+   */
   solve(parameters: Tensor[], initialValue?: Tensor[]): Tensor[] {
     return tidy(() =>
       noGrad(() => {

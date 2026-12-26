@@ -3,6 +3,10 @@ import { arange, broadcastTensors, einsum, stack, type Tensor } from '../tensor/
 import type { KTrajectoryLike } from './CartesianSamplingOp.ts'
 import { Operator } from './Operator.ts'
 
+/**
+ * The inputs of the Gaussian splat operators: coefficients `(... coils blobs)`, centers and standard deviations
+ * `(... ndim blobs)`.
+ */
 type Parameters = [coefficients: Tensor, centers: Tensor, sigma: Tensor]
 
 /** Contract the blob dimension of `(... coils blobs)` coefficients with one `(... size blobs)` factor per axis. */
@@ -16,20 +20,38 @@ function synthesize(coefficients: Tensor, factors: Tensor[]): Tensor {
 /**
  * Sample unit-integral, axis-aligned Gaussians on a centered pixel grid.
  *
- * `forward(coefficients, centers, sigma)` takes integrated intensities `(... coils blobs)`, and centers relative
- * to the central pixel and standard deviations in pixels, both `(... ndim blobs)` in (z,) y, x order. It returns
- * the image `(... coils z y x)`. Blobs are truncated at the image boundary.
+ * `forward(coefficients, centers, sigma)` takes integrated intensities `(... coils blobs)`, and centers relative to the
+ * central pixel and standard deviations in pixels, both `(... ndim blobs)` in (z,) y, x order. It returns the image
+ * `(... coils z y x)`, the sum over the blobs of
+ * `coefficient * prod_d exp(-(r_d - center_d)^2 / (2 sigma_d^2)) / (sqrt(2 pi) sigma_d)`. Blobs are truncated at the
+ * image boundary. The operator is not linear in centers and standard deviations and is differentiable in all inputs.
  */
 export class GaussianSplatOp extends Operator<Parameters> {
+  /**
+   * Pixel coordinates relative to the central pixel `floor(n / 2)`, one tensor of shape `(n, 1)` per spatial axis in
+   * (z,) y, x order.
+   */
   readonly axes: Tensor[]
 
-  /** A singleton z dimension of `reconMatrix` selects 2D blobs. */
+  /**
+   * @param reconMatrix - Shape of the image. A singleton z dimension selects 2D blobs, whose centers and standard
+   *   deviations have two components, y and x.
+   */
   constructor(reconMatrix: SpatialDimension<number>) {
     super()
     const sizes = reconMatrix.zyx.slice(reconMatrix.z > 1 ? 0 : 1)
     this.axes = sizes.map((n) => arange(n).sub(Math.floor(n / 2)).unsqueeze(-1))
   }
 
+  /**
+   * Evaluate the sum of the Gaussians at the pixel centers.
+   *
+   * @param coefficients - Integrated intensity of each blob per coil, with shape `(... coils blobs)`.
+   * @param centers - Centers of the blobs in pixels relative to the central pixel, with shape `(... ndim blobs)` in
+   *   (z,) y, x order.
+   * @param sigma - Standard deviations of the blobs in pixels along each axis, with shape `(... ndim blobs)`.
+   * @returns The image with shape `(... coils z y x)`, with a singleton z dimension for 2D blobs.
+   */
   forward(coefficients: Tensor, centers: Tensor, sigma: Tensor): Tensor {
     const widths = sigma.unbind(-2).map((width) => width.unsqueeze(-2))
     const factors = centers.unbind(-2).map((center, k) => {
@@ -43,16 +65,26 @@ export class GaussianSplatOp extends Operator<Parameters> {
 /**
  * Evaluate the continuous Fourier transform of the blobs of `GaussianSplatOp`.
  *
- * Uses the orthonormal scaling of `FourierOp` and returns k-space `(... coils k2 k1 k0)`. Unlike an FFT of
- * sampled blobs, this model has no truncation at image boundaries and no aliasing of narrow Gaussians.
+ * Uses the orthonormal scaling of `FourierOp` and returns k-space `(... coils k2 k1 k0)`: the sum over the blobs of
+ * `coefficient * prod_d exp(-(omega_d sigma_d)^2 / 2 - i omega_d center_d) / sqrt(prod(sizes))` with
+ * `omega_d = 2 pi k_d / size_d`. Unlike an FFT of sampled blobs, this model has no truncation at image boundaries and
+ * no aliasing of narrow Gaussians.
  */
 export class GaussianSplatKSpaceOp extends Operator<Parameters> {
+  /**
+   * Angular frequencies `2 pi k / size` in radians per pixel, one tensor of shape `(..., samples, 1)` per spatial axis
+   * in (z,) y, x order.
+   */
   readonly omega: Tensor[]
+  /** Orthonormal scaling `1 / sqrt(prod(sizes))` of the encoding matrix. */
   readonly scale: number
 
   /**
-   * `traj` is a separable trajectory with kz, ky and kx along k2, k1 and k0, in grid units. For a singleton z
-   * dimension of `encodingMatrix`, kz has to be zero, which is not checked.
+   * @param encodingMatrix - Shape of the encoded k-space. A singleton z dimension selects 2D blobs; kz then has to be
+   *   zero, which is not checked.
+   * @param traj - Separable trajectory with kz, ky and kx along k2, k1 and k0, in grid units, i.e. cycles per field of
+   *   view.
+   * @throws If the trajectory is not separable in this way.
    */
   constructor(encodingMatrix: SpatialDimension<number>, traj: KTrajectoryLike) {
     super()
@@ -69,6 +101,15 @@ export class GaussianSplatKSpaceOp extends Operator<Parameters> {
     this.scale = 1 / Math.sqrt(sizes.reduce((a, b) => a * b))
   }
 
+  /**
+   * Evaluate the Fourier transform of the sum of the Gaussians at the trajectory.
+   *
+   * @param coefficients - Integrated intensity of each blob per coil, with shape `(... coils blobs)`.
+   * @param centers - Centers of the blobs in pixels relative to the central pixel, with shape `(... ndim blobs)` in
+   *   (z,) y, x order.
+   * @param sigma - Standard deviations of the blobs in pixels along each axis, with shape `(... ndim blobs)`.
+   * @returns Complex k-space data with shape `(... coils k2 k1 k0)`.
+   */
   forward(coefficients: Tensor, centers: Tensor, sigma: Tensor): Tensor {
     const widths = sigma.unbind(-2)
     const factors = centers.unbind(-2).map((center, k) => {

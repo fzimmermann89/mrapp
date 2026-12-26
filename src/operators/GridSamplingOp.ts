@@ -5,8 +5,12 @@ import { LinearOperator } from './LinearOperator.ts'
 import { adjointKernel, batchMap, gridSampleSpec, sampleKernel, tableKernel } from './gridSample.ts'
 import type { GridSampleOptions, GridSampleSpec, GridSampleTable } from './gridSample.ts'
 
+/** Options of `GridSamplingOp.create`: those of the sampling and the shape of the domain. */
 export interface GridSamplingOptions extends GridSampleOptions {
-  /** The (z, y, x) shape of the domain, used in the adjoint. Defaults to the shape of the grid. */
+  /**
+   * The (z, y, x) shape of the domain of the operator, used in the adjoint. For a 2D grid only y and x are used.
+   * Defaults to the shape of the grid.
+   */
   inputShape?: SpatialDimension
 }
 
@@ -17,31 +21,42 @@ const spatialShape = (grid: Tensor): number[] => grid.shape.slice(-grid.shape.at
 const alongAxis = (values: number[], axis: number, dim: number): Tensor =>
   tensor(Float32Array.from(values), { shape: Array.from({ length: dim }, (_, d) => (d === axis ? values.length : 1)) })
 
+/** `n` equidistant values from -1 to 1; -1 for a single value. */
 const linspace = (n: number): number[] => Array.from({ length: n }, (_, i) => (n === 1 ? -1 : -1 + (2 * i) / (n - 1)))
 
 /**
  * Grid Sampling Operator.
  *
- * Takes the values of the input `(*batch, *channels, z, y, x)` or `(*batch, *channels, y, x)` at the positions given
- * by a grid with interpolation, so that the grid decides the size of the output. The batch dimensions of the grid
- * broadcast with the leading dimensions of the input.
+ * Takes the values of the input `(*batch, *channels, z, y, x)` or `(*batch, *channels, y, x)` at the positions given by
+ * a grid with interpolation, so that the grid decides the size of the output. The batch dimensions of the grid
+ * broadcast with the leading dimensions of the input. The adjoint needs the grid and the shape of the input.
  *
- * Operators are created with the asynchronous `GridSamplingOp.create` and `GridSamplingOp.from...`, which read the
- * grid back once to prepare the adjoint. Positions outside of [-1, 1] are padded according to the padding mode.
+ * Operators are created with the asynchronous `GridSamplingOp.create` and `GridSamplingOp.from...`, which read the grid
+ * back once to prepare the adjoint. Positions outside of [-1, 1] are padded according to the padding mode.
  */
 export class GridSamplingOp extends LinearOperator {
+  /**
+   * The adjoint is used as the backward of the forward and the other way round, so the operator is not differentiable
+   * with respect to its grid.
+   */
   static override adjointAsBackward = true
 
   /** Sampling positions with shape `(*batch, z, y, x, 3)` or `(*batch, y, x, 2)`, the last dimension is (x, y, z). */
   readonly grid: Tensor
+  /** The (z, y, x) shape of the domain. z is 1 or unused for a 2D grid. */
   readonly inputShape: SpatialDimension
+  /** Interpolation mode. */
   readonly interpolationMode: NonNullable<GridSampleOptions['interpolationMode']>
+  /** How the input of the forward is continued outside of its extent. */
   readonly paddingMode: NonNullable<GridSampleOptions['paddingMode']>
+  /** Whether the grid values -1 and 1 are the centers of the corner pixels instead of their outer edges. */
   readonly alignCorners: boolean
+  /** The checked options of the sampling. */
   private readonly spec: GridSampleSpec
   /** Table of the adjoint, missing in the temporary operators of `forwardOnly`. */
   private readonly table?: GridSampleTable
 
+  /** Use `GridSamplingOp.create` or one of the `from...` methods. */
   private constructor(grid: Tensor, inputShape: SpatialDimension, spec: GridSampleSpec, table?: GridSampleTable) {
     super()
     this.grid = grid
@@ -56,8 +71,15 @@ export class GridSamplingOp extends LinearOperator {
   /**
    * Create the operator from the components of the sampling grid.
    *
-   * `gridZ`, `gridY` and `gridX` have the shape `(*batch, z, y, x)`, or `(*batch, y, x)` if `gridZ` is `null` for
-   * a 2D interpolation along y and x. Values should be in [-1, 1].
+   * @param gridZ - Z-component of the sampling grid with shape `(*batch, z, y, x)`, or `null` for a 2D interpolation
+   *   along y and x. Values should be in [-1, 1].
+   * @param gridY - Y-component of the sampling grid with shape `(*batch, z, y, x)`, or `(*batch, y, x)` if `gridZ` is
+   *   `null`. Values should be in [-1, 1].
+   * @param gridX - X-component of the sampling grid, with the shape of `gridY`. Values should be in [-1, 1].
+   * @param options - Interpolation mode (`'bilinear'` by default), padding mode (`'zeros'`), `alignCorners` (`true`:
+   *   the corner pixels of input and output are aligned and keep their values) and `inputShape`.
+   * @returns The operator.
+   * @throws If the components differ in shape or have fewer dimensions than batch and spatial dimensions.
    */
   static create(gridZ: Tensor | null, gridY: Tensor, gridX: Tensor, options: GridSamplingOptions = {}): Promise<GridSamplingOp> {
     const same = (a: Tensor, b: Tensor): boolean => a.rank === b.rank && a.shape.every((n, d) => n === b.shape[d])
@@ -92,8 +114,17 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * Sampling grid of shape `(*batch, *spatial, dim)` of an affine transformation, as `torch.nn.functional.affine_grid`.
-   * Differentiable with respect to `affineMatrix`.
+   * Sampling grid of an affine transformation, as `torch.nn.functional.affine_grid`.
+   *
+   * Differentiable with respect to `affineMatrix`. The grid is not clipped to [-1, 1].
+   *
+   * @param affineMatrix - Affine matrix of shape `(*batch, 2, 3)` for 2D or `(*batch, 3, 4)` for 3D, acting on
+   *   normalised coordinates (x, y, z, 1).
+   * @param inputShape - Spatial (z, y, x) shape of the grid; for 2D only y and x are used.
+   * @param alignCorners - Whether -1 and 1 are the centers of the corner pixels.
+   * @returns The grid of shape `(*batch, *spatial, dim)` with the components (x, y, z) in the last dimension. A matrix
+   *   without batch dimensions gives a batch of one.
+   * @throws If the matrix has another shape, or a 3D matrix is given for an input with one slice.
    */
   static affineGrid(affineMatrix: Tensor, inputShape: SpatialDimension, alignCorners = true): Tensor {
     const [rows, columns] = affineMatrix.shape.slice(-2)
@@ -115,17 +146,33 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * Create the operator from an affine matrix of shape `(*batch, 2, 3)` for 2D or `(*batch, 3, 4)` for 3D.
+   * Create the operator from an affine matrix.
    *
-   * `inputShape` is the spatial (z, y, x) shape; for 2D only y and x are used.
+   * @param affineMatrix - Affine matrix of shape `(*batch, 2, 3)` for 2D or `(*batch, 3, 4)` for 3D.
+   * @param inputShape - Spatial (z, y, x) shape of input and output; for 2D only y and x are used.
+   * @param options - Interpolation mode, padding mode and `alignCorners`.
+   * @returns The operator.
    */
   static fromAffine(affineMatrix: Tensor, inputShape: SpatialDimension, options: GridSampleOptions = {}): Promise<GridSamplingOp> {
     return GridSamplingOp.fromGrid(() => GridSamplingOp.affineGrid(affineMatrix, inputShape, options.alignCorners ?? true), { ...options, inputShape })
   }
 
   /**
-   * Dense displacement of shape `(dim, *batch, *spatial)` in voxels from cubic B-spline control points.
-   * Differentiable with respect to the control points. See `fromBspline`.
+   * Dense displacement in voxels from cubic B-spline control points. See `fromBspline`.
+   *
+   * Differentiable with respect to the control points. A warning is logged if the number of control points along an
+   * axis is not `floor((n - 1) / spacing) + 4`: positions are then clamped at the boundary or control points stay
+   * unused.
+   *
+   * @param controlPointsZ - Z-component of the control points with shape `(*batch, zc, yc, xc)`, or `null` for 2D.
+   * @param controlPointsY - Y-component of the control points with shape `(*batch, zc, yc, xc)` for 3D or
+   *   `(*batch, yc, xc)` for 2D.
+   * @param controlPointsX - X-component of the control points, as `controlPointsY`.
+   * @param inputShape - Spatial (z, y, x) shape of the displacement. For 2D set z to 1.
+   * @param controlPointSpacing - Spacing of the control points in voxels in (z, y, x). For 2D the z-spacing is not
+   *   used.
+   * @returns The displacement of shape `(dim, *batch, *spatial)` with the components in the order (z,) y, x.
+   * @throws If the control points have fewer dimensions than batch and spatial dimensions.
    */
   static bsplineDisplacement(
     controlPointsZ: Tensor | null,
@@ -182,10 +229,17 @@ export class GridSamplingOp extends LinearOperator {
   /**
    * Create the operator from cubic B-spline control points.
    *
-   * The control points hold displacements in voxels, with shape `(*batch, zc, yc, xc)` for 3D or `(*batch, yc, xc)`
-   * for 2D, where `controlPointsZ` is `null`. `inputShape` is the spatial shape (z = 1 for 2D) and
-   * `controlPointSpacing` the spacing of the control points in voxels. Use `bsplineDisplacement` for the dense
-   * displacement of the operator.
+   * The control points hold displacements in voxels. Use `bsplineDisplacement` for the dense displacement of the
+   * operator, which Python returns with `return_displacement`.
+   *
+   * @param controlPointsZ - Z-component of the control points with shape `(*batch, zc, yc, xc)`, or `null` for 2D.
+   * @param controlPointsY - Y-component of the control points with shape `(*batch, zc, yc, xc)` for 3D or
+   *   `(*batch, yc, xc)` for 2D.
+   * @param controlPointsX - X-component of the control points, as `controlPointsY`.
+   * @param inputShape - Spatial (z, y, x) shape of input and output. For 2D set z to 1.
+   * @param controlPointSpacing - Spacing of the control points in voxels in (z, y, x).
+   * @param options - Interpolation mode and padding mode.
+   * @returns The operator.
    */
   static fromBspline(
     controlPointsZ: Tensor | null,
@@ -203,8 +257,15 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * Sampling grid of shape `(*batch, *spatial, dim)` of a displacement in voxels for `alignCorners = true`.
-   * Differentiable with respect to the displacement. See `fromDisplacement`.
+   * Sampling grid of a displacement in voxels for `alignCorners = true`. See `fromDisplacement`.
+   *
+   * Differentiable with respect to the displacement. The grid is not clipped to [-1, 1].
+   *
+   * @param displacementZ - Z-component of the displacement with shape `(*batch, z, y, x)`, or `null` for 2D.
+   * @param displacementY - Y-component of the displacement with shape `(*batch, z, y, x)` or `(*batch, y, x)`.
+   * @param displacementX - X-component of the displacement, as `displacementY`.
+   * @returns The grid of shape `(*batch, *spatial, dim)` with the components (x, y, z) in the last dimension.
+   * @throws If the components have fewer dimensions than batch and spatial dimensions.
    */
   static displacementGrid(displacementZ: Tensor | null, displacementY: Tensor, displacementX: Tensor): Tensor {
     const components = displacementZ === null ? [displacementY, displacementX] : [displacementZ, displacementY, displacementX]
@@ -225,10 +286,18 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * Create the operator from a displacement, which describes a pull operation in voxel units:
-   * `output(y, x) = input(y + displacementY(y, x), x + displacementX(y, x))`.
+   * Create the operator from a displacement.
    *
-   * The components have the shape `(*batch, z, y, x)`, or `(*batch, y, x)` if `displacementZ` is `null` for 2D.
+   * The displacement describes a pull operation in voxel units: for an input image `i(y, x)` and the displacements
+   * `dY(y, x)` and `dX(y, x)` the output image is `o(y, x) = i(y + dY(y, x), x + dX(y, x))`.
+   *
+   * @param displacementZ - Z-component of the displacement in voxels with shape `(*batch, z, y, x)`, or `null` for a 2D
+   *   interpolation along y and x.
+   * @param displacementY - Y-component of the displacement in voxels with shape `(*batch, z, y, x)`, or
+   *   `(*batch, y, x)` if `displacementZ` is `null`.
+   * @param displacementX - X-component of the displacement in voxels, as `displacementY`.
+   * @param options - Interpolation mode and padding mode.
+   * @returns The operator, with the shape of the displacement as shape of input and output.
    */
   static fromDisplacement(
     displacementZ: Tensor | null,
@@ -241,9 +310,18 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * Create a diffeomorphic transform from a stationary velocity field in voxel units by scaling and squaring, as in
-   * VoxelMorph. The components are as in `fromDisplacement`; `squaringSteps` (default 7) must not be negative and the
-   * padding mode defaults to `border`.
+   * Create a diffeomorphic transform from a stationary velocity field.
+   *
+   * Uses scaling-and-squaring integration as in VoxelMorph: the velocity is divided by `2^squaringSteps` and the
+   * resulting displacement is composed with itself `squaringSteps` times.
+   *
+   * @param velocityZ - Z-component of the stationary velocity in voxel units, or `null` for 2D.
+   * @param velocityY - Y-component of the stationary velocity in voxel units.
+   * @param velocityX - X-component of the stationary velocity in voxel units.
+   * @param options - Interpolation mode, padding mode (`'border'` by default) and `squaringSteps`, the number of
+   *   squaring steps (7 by default).
+   * @returns The operator of the integrated displacement.
+   * @throws If `squaringSteps` is negative.
    */
   static async fromStationaryVelocity(
     velocityZ: Tensor | null,
@@ -275,10 +353,17 @@ export class GridSamplingOp extends LinearOperator {
   }
 
   /**
-   * The operator `x -> this(other(x))` as a single sampling with a composed grid. This is what `@` of two
-   * GridSamplingOp does in Python; it is a separate asynchronous method here, because the new operator has to
-   * prepare its adjoint. `compose` gives the generic composition. With zero padding, points more than half a voxel
-   * outside of the image stay outside.
+   * Compose two grid samplings into one: the operator `x -> this(other(x))` as a single sampling with a composed grid.
+   *
+   * This is what `@` of two GridSamplingOp does in Python; it is a separate asynchronous method here, because the new
+   * operator has to prepare its adjoint. `compose` gives the generic composition. With zero padding, points more than
+   * half a voxel outside of the image stay outside.
+   *
+   * @param other - The sampling that is applied first. A 2D sampling can be composed with a 3D one, and is then applied
+   *   to each slice.
+   * @returns The composed operator.
+   * @throws If the operators differ in `alignCorners`, interpolation mode or padding mode, or if the output of `other`
+   *   does not have the input shape of this operator.
    */
   composeGrid(other: GridSamplingOp): Promise<GridSamplingOp> {
     const [dim, dimOther] = [this.spec.dim, other.spec.dim]
@@ -311,7 +396,12 @@ export class GridSamplingOp extends LinearOperator {
     return GridSamplingOp.fromGrid(grid, { inputShape, interpolationMode, paddingMode, alignCorners })
   }
 
-  /** The sampling grid as a displacement in voxel units with shape `(*batch, dim, *spatial)`. */
+  /**
+   * Convert the normalised sampling grid to a displacement in voxel units.
+   *
+   * @returns The displacement with shape `(*batch, dim, *spatial)`, where `dim` is 2 or 3 and the components are in the
+   *   order (z,) y, x.
+   */
   toDisplacement(): Tensor {
     const dim = this.spec.dim
     const displacements = spatialShape(this.grid).map((n, d) => {
@@ -342,7 +432,17 @@ export class GridSamplingOp extends LinearOperator {
     return sampled.reshape([...batch, ...channels, ...sampled.shape.slice(-dim)])
   }
 
-  /** Sample `x` of shape `(*batch, *channels, *inputShape)` at the grid. Returns `(*batch, *channels, *grid shape)`. */
+  /**
+   * Apply the grid sampling.
+   *
+   * Samples `x` at the locations of the grid, whose coordinates are normalised to [-1, 1]. The spatial shape of the
+   * output is that of the grid. Values between the pixels of the input are interpolated.
+   *
+   * @param x - Input of shape `(*batch, *channels, z, y, x)` or, for a 2D grid, `(*batch, *channels, y, x)`, with the
+   *   spatial shape `inputShape`. A different spatial shape only logs a warning.
+   * @returns The sampled values with shape `(*batch, *channels, *grid shape)`.
+   * @throws If `x` has fewer dimensions than batch, channel and spatial dimensions.
+   */
   forward(x: Tensor): Tensor {
     const [z, y, width] = x.shape.slice(-3)
     if (width !== this.inputShape.x || y !== this.inputShape.y || (z !== this.inputShape.z && this.spec.dim === 3)) {
@@ -351,7 +451,16 @@ export class GridSamplingOp extends LinearOperator {
     return this.reshapeWrapper(x, false)
   }
 
-  /** Distribute the values `y` on the grid back to the domain. Returns `(*batch, *channels, *inputShape)`. */
+  /**
+   * Apply the adjoint of the grid sampling.
+   *
+   * Distributes the values of `y`, which lives on the grid, back to the domain of the forward, with the same grid and
+   * interpolation.
+   *
+   * @param y - Tensor of shape `(*batch, *channels, *grid shape)`, as returned by `forward`.
+   * @returns Tensor of shape `(*batch, *channels, *inputShape)`.
+   * @throws If `y` has fewer dimensions than batch, channel and spatial dimensions.
+   */
   adjoint(y: Tensor): Tensor {
     return this.reshapeWrapper(y, true)
   }

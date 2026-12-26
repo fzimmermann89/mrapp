@@ -15,11 +15,19 @@ function checkGroupScalar(value: Shape, shape: Shape, group: number[], name: str
 /**
  * L2,1 norm: sum or mean over `dims` of the Euclidean norms of `weight * (x - target)` over `groupDims`.
  *
- * `dims` defaults to all dimensions that are not group dimensions. `weight` and `sigma` hold one value per group.
+ * `f(x) = sum_g || W_g (x_g - b_g) ||_2` for the groups `g` that `groupDims` span. `dims` defaults to all dimensions
+ * that are not group dimensions. `weight` and `sigma` hold one value per group: they broadcast to the input and have
+ * size one along `groupDims`.
  */
 export class L21Norm extends ElementaryProximableFunctional {
+  /** Dimensions over which the Euclidean norm is taken. */
   readonly groupDims: number[]
 
+  /**
+   * @param options - The parameters of an elementary functional and `groupDims`, the dimension or dimensions that form
+   *   a group. `dims` are the dimensions over which the norms of the groups are summed, or with `divideByN` averaged.
+   * @throws If `groupDims` is empty.
+   */
   constructor(options: ElementaryFunctionalOptions & { groupDims: number | number[] }) {
     super(options)
     this.groupDims = [options.groupDims].flat()
@@ -39,6 +47,14 @@ export class L21Norm extends ElementaryProximableFunctional {
     return { diff, group, outer, radius: this.weight.abs().div(count) }
   }
 
+  /**
+   * Compute the L2,1 norm.
+   *
+   * @param x - Input tensor.
+   * @returns The sum, or with `divideByN` the mean, over `dims` of the Euclidean norms over `groupDims`. Group and
+   *   outer dimensions are removed, or kept with size one with `keepdim`.
+   * @throws If `dims` and `groupDims` overlap, or if the weight does not hold one value per group.
+   */
   forward(x: Tensor): Tensor {
     const { diff, group, outer } = this.prepare(x)
     let value = vectorNorm(this.weight.mul(diff), group, true)
@@ -48,7 +64,16 @@ export class L21Norm extends ElementaryProximableFunctional {
     return value
   }
 
-  /** Shrink each group towards the target by `sigma * |weight| / n`. */
+  /**
+   * Apply the proximal mapping: shrink the norm of each group of `x - target` by `sigma * |weight| / n`, where `n` is
+   * the number of groups with `divideByN` and one otherwise.
+   *
+   * @param x - Input tensor, which must already have the broadcast shape of `x`, `target` and `weight`.
+   * @param sigma - Scaling factor, real and positive, with one value per group.
+   * @returns `target + (x - target) * max(1 - threshold / ||x_g - target_g||_2, 0)`.
+   * @throws If `sigma` is a negative number or a complex tensor, if it has more than one value per group, or if the
+   *   shape of `x` would be expanded.
+   */
   prox(x: Tensor, sigma: number | Tensor = 1): Tensor {
     throwIfNegativeOrComplex(sigma)
     const { diff, group, radius } = this.prepare(x)
@@ -60,7 +85,16 @@ export class L21Norm extends ElementaryProximableFunctional {
     return where(threshold.eq(0), x, this.target.add(diff.mul(factor)))
   }
 
-  /** Project the groups of `x - sigma * target` onto balls of radius `|weight| / n`. */
+  /**
+   * Apply the proximal mapping of the convex conjugate: project the groups of `x - sigma * target` onto Euclidean balls
+   * of radius `|weight| / n`.
+   *
+   * @param x - Input tensor, which must already have the broadcast shape of `x`, `target` and `weight`.
+   * @param sigma - Scaling factor, real and positive, with one value per group. Where it is zero, `x` is returned.
+   * @returns The projected tensor in the shape of `x`.
+   * @throws If `sigma` is a negative number or a complex tensor, if it has more than one value per group, or if the
+   *   shape of `x` would be expanded.
+   */
   override proxConvexConj(x: Tensor, sigma: number | Tensor = 1): Tensor {
     throwIfNegativeOrComplex(sigma)
     const { diff, group, radius } = this.prepare(x)
@@ -74,4 +108,5 @@ export class L21Norm extends ElementaryProximableFunctional {
   }
 }
 
+/** The shape of a tensor; empty for a number. */
 const tensorShape = (value: number | Tensor): Shape => (value instanceof Tensor ? value.shape : [])

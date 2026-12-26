@@ -25,6 +25,7 @@ import {
 import type { DType, TensorLike } from '../../tensor/index.ts'
 import { reduceView, unsqueezeRight, unsqueezeTensorsRight } from '../../utils/reshape.ts'
 
+/** Convert a number, array or tensor to a float32 tensor. */
 const asTensor = (x: TensorLike): Tensor => tensor(x, { dtype: 'float32' })
 
 /** Values of `x` if they are known on the host. Values given as tensors live on the GPU and are not validated. */
@@ -33,12 +34,18 @@ function hostValues(x: TensorLike): number[] | undefined {
   return (ArrayBuffer.isView(x) ? Array.from(x) : ([x] as unknown[]).flat(Infinity)) as number[]
 }
 
+/** Throw an error starting with `message` if a value of `x` that is known on the host is negative. */
 function assertNotNegative(x: TensorLike, message: string): void {
   const values = hostValues(x)
   if (values?.some((v) => v < 0)) throw new Error(`${message} (${Math.min(...values)}) not allowed.`)
 }
 
-/** Tissue parameters for EPG simulation. */
+/**
+ * Tissue parameters for EPG simulation.
+ *
+ * The parameters broadcast with each other. Their broadcast shape `(...)` is the shape of the batch dimensions of the
+ * EPG states.
+ */
 export class Parameters {
   /** Steady state magnetization (complex) */
   readonly m0: Tensor
@@ -51,6 +58,14 @@ export class Parameters {
   /** T1 rho relaxation time [s] */
   readonly t1Rho?: Tensor
 
+  /**
+   * @param m0 - Steady state magnetization (complex).
+   * @param t1 - Longitudinal relaxation time T1 in s.
+   * @param t2 - Transversal relaxation time T2 in s.
+   * @param relativeB1 - Relative B1 scaling factor (complex). Its magnitude scales the flip angles, its angle is added
+   *   to the RF phases.
+   * @param t1Rho - T1 rho relaxation time in s. Only used by `T1RhoPrepBlock`.
+   */
   constructor(m0: Tensor, t1: Tensor, t2: Tensor, relativeB1?: Tensor, t1Rho?: Tensor) {
     this.m0 = m0
     this.t1 = t1
@@ -59,6 +74,7 @@ export class Parameters {
     this.t1Rho = t1Rho
   }
 
+  /** The parameters that are set. */
   private get broadcasted(): Tensor[] {
     return [this.t1, this.t2, this.m0, this.relativeB1, this.t1Rho].filter((x) => x !== undefined)
   }
@@ -104,10 +120,13 @@ const rfConstants = perDevice(() => {
 })
 
 /**
- * Rotation matrix describing the mixing of the EPG configuration states due to an RF pulse.
+ * Rotation matrix describing the mixing of the EPG configuration states `(f_plus, f_minus, z)` due to an RF pulse.
  *
- * `flipAngle` and `phase` are in rad and broadcast with `relativeB1`, which scales the flip angle and shifts the
- * phase. Returns shape `(..., 3, 3)`.
+ * @param flipAngle - Flip angle of the RF pulse in rad.
+ * @param phase - Phase of the RF pulse in rad. Broadcasts with `flipAngle`.
+ * @param relativeB1 - Complex scaling due to B1 inhomogeneities: the flip angle is multiplied by its magnitude and its
+ *   angle is added to the phase. Has to broadcast with `flipAngle` and `phase`.
+ * @returns The matrix with shape `(..., 3, 3)`, where `(...)` is the broadcast shape of the inputs.
  */
 export function rfMatrix(flipAngle: Tensor | number, phase: Tensor | number, relativeB1?: Tensor): Tensor {
   let [angle, rotation] = [asTensor(flipAngle), asTensor(phase)]
@@ -125,11 +144,16 @@ export function rfMatrix(flipAngle: Tensor | number, phase: Tensor | number, rel
 /**
  * Propagate EPG states through an RF rotation.
  *
- * `state` has shape `(..., 3 (f_plus, f_minus, z), n)` and `matrix` shape `(..., 3, 3)`.
+ * @param state - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)`.
+ * @param matrix - Rotation matrix describing the mixing of the states due to an RF pulse, as returned by `rfMatrix`,
+ *   with shape `(..., 3, 3)`.
+ * @returns The EPG configuration states after the RF pulse, with shape `(..., 3 (f_plus, f_minus, z), n)`.
  */
 export const rf = (state: Tensor, matrix: Tensor): Tensor => matrix.matmul(state)
 
+/** Index in the kernel metadata of the first value specific to the shift kernel. */
 const EXTRA = META_INPUTS + MAX_RANK + 1
+/** Compute kernel for `shift`: moves `f_plus` up and `f_minus` down by one dephasing order, or applies the adjoint. */
 const shiftKernel = defineKernels(
   'epg:shift',
   [[]],
@@ -164,7 +188,13 @@ ${kernelHead(`@group(0) @binding(1) var<storage, read> X: array<vec2<f32>>;
 }`,
 )
 
-/** Shift of the transverse states by one dephasing order (`adjoint = false`) or its adjoint. */
+/**
+ * Shift of the transverse states by one dephasing order (`adjoint = false`) or its adjoint.
+ *
+ * In the forward direction `f_plus[k]` becomes `f_plus[k - 1]`, `f_minus[k]` becomes `f_minus[k + 1]`, the highest
+ * order of `f_minus` becomes 0 and `f_plus[0]` becomes the complex conjugate of the previous `f_minus[1]`. The `z`
+ * states are unchanged. The backward pass applies the adjoint.
+ */
 function shift(state: Tensor, adjoint: boolean): Tensor {
   const x = state.cast('complex64')
   const out = Tensor.empty(x.shape, 'complex64')
@@ -177,20 +207,39 @@ function shift(state: Tensor, adjoint: boolean): Tensor {
 /**
  * Propagate EPG states through a "unit" gradient.
  *
- * `state` has shape `(..., 3 (f_plus, f_minus, z), n)` with `n > 1` configuration states.
+ * Increases the dephasing order of the transverse states by one. States that would exceed the highest order `n - 1` are
+ * dropped, the `z` states are unchanged.
+ *
+ * @param state - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)` with `n > 1` configuration
+ *   states.
+ * @returns The EPG configuration states after the gradient, with shape `(..., 3 (f_plus, f_minus, z), n)`.
  */
 export const gradientDephasing = (state: Tensor): Tensor => shift(state, false)
 
-/** Relaxation factors `(e2, e2, e1)` of the states for the duration `relaxationTime`. Shape `(..., 3)`. */
+/**
+ * Calculate the relaxation vector `(e2, e2, e1)` with `e1 = exp(-relaxationTime / t1)` and
+ * `e2 = exp(-relaxationTime / t2)`.
+ *
+ * @param relaxationTime - Duration of the relaxation, in the unit of `t1` and `t2`. Has to broadcast with them.
+ * @param t1 - Longitudinal relaxation time.
+ * @param t2 - Transversal relaxation time.
+ * @returns The factors by which the states `(f_plus, f_minus, z)` decay, with shape `(..., 3)`.
+ */
 export function relaxMatrix(relaxationTime: Tensor | number, t1: Tensor, t2: Tensor): Tensor {
   const [r1, r2] = broadcastTensors(t1, t2)
   return asTensor(relaxationTime).unsqueeze(-1).neg().div(stack([r2, r2, r1], -1)).exp()
 }
 
 /**
- * Propagate EPG states through a period of relaxation and, with `t1Recovery`, recovery.
+ * Propagate EPG states through a period of relaxation and recovery.
  *
- * `states` has shape `(..., 3 (f_plus, f_minus, z), n)` and `relaxationMatrix` shape `(..., 3)`.
+ * All states are multiplied by their relaxation factor. With `t1Recovery`, `1 - e1` is added to the `z` state of order
+ * 0.
+ *
+ * @param states - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)`.
+ * @param relaxationMatrix - Relaxation factors of the states as returned by `relaxMatrix`, with shape `(..., 3)`.
+ * @param t1Recovery - Whether the longitudinal state recovers towards equilibrium. `true` by default.
+ * @returns The EPG configuration states after relaxation and recovery, with shape `(..., 3 (f_plus, f_minus, z), n)`.
  */
 export function relax(states: Tensor, relaxationMatrix: Tensor, t1Recovery = true): Tensor {
   const relaxed = states.mul(relaxationMatrix.unsqueeze(-1))
@@ -200,13 +249,22 @@ export function relax(states: Tensor, relaxationMatrix: Tensor, t1Recovery = tru
   return relaxed.add(padNd(recovery, [[2, 0], [0, states.shape.at(-1)! - 1]]))
 }
 
-/** The acquired signal of the EPG state. */
+/**
+ * Calculate the acquired signal from the EPG state: `m0` times the `f_plus` state of order 0.
+ *
+ * @param state - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)`.
+ * @param m0 - Steady state magnetization (complex), with shape `(...)`.
+ * @returns The signal with shape `(...)`.
+ */
 export const acquisition = (state: Tensor, m0: Tensor): Tensor => m0.mul(state.index('...', 0, 0))
 
 /**
- * Initial EPG states in equilibrium `(0, 0, 1)`.
+ * Generate initial EPG states in equilibrium: the `z` state of order 0 is 1, all other states are 0.
  *
- * `shape` should match the shape of the parameters. Returns shape `(*shape, 3 (f_plus, f_minus, z), nStates)`.
+ * @param shape - Shape of the state tensor without the last two dimensions. Should match the shape of the parameters.
+ * @param nStates - Number of EPG configuration states, at least 2. 20 by default.
+ * @returns The initial complex EPG states with shape `(*shape, 3 (f_plus, f_minus, z), nStates)`.
+ * @throws If `nStates` is less than 2.
  */
 export function initialState(shape: readonly number[], nStates = 20): Tensor {
   if (nStates < 2) throw new Error('Number of states should be at least 2.')
@@ -245,42 +303,69 @@ function simulate(states: Tensor, n: number, step: (states: Tensor, i: number) =
   return [current, signal]
 }
 
-/** Base class for EPG blocks. */
+/**
+ * Base class for EPG blocks.
+ *
+ * A block maps tissue parameters and EPG configuration states to the states after the block and the list of signals
+ * acquired during the block.
+ */
 export abstract class EPGBlock {
   /**
    * Apply the block.
    *
-   * `states` are the EPG configuration states or their number. For a number, the equilibrium state `(0, 0, 1)` is
-   * used. More states increase the accuracy of the simulation and the computational cost.
+   * @param parameters - Tissue parameters.
+   * @param states - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)`, or their number. For a
+   *   number, the equilibrium state `(0, 0, 1)` with that many configuration states is used. The number should be large
+   *   enough to capture the signal dynamics: more states increase the accuracy of the simulation and the computational
+   *   cost. 20 by default.
+   * @returns The EPG configuration states after the block and the acquired signals, each with the shape `(...)` of the
+   *   parameters.
    */
   call(parameters: Parameters, states: Tensor | number = 20): BlockResult {
     if (typeof states === 'number') return this.forward(parameters, initialState(parameters.shape, states))
     return this.forward(parameters, states)
   }
 
-  /** Apply the block to the states of shape `(..., 3, n)`. */
+  /**
+   * Apply the block.
+   *
+   * @param parameters - Tissue parameters.
+   * @param states - EPG configuration states with shape `(..., 3 (f_plus, f_minus, z), n)`.
+   * @returns The EPG configuration states after the block and the acquired signals.
+   */
   abstract forward(parameters: Parameters, states: Tensor): BlockResult
 
-  /** Duration of the block. */
+  /** Duration of the block, in the unit of the times it was created with. */
   abstract get duration(): Tensor
 }
 
-/** RF pulse block. */
+/** RF pulse block: a single instantaneous RF pulse. */
 export class RFBlock extends EPGBlock {
+  /** Flip angle in rad. */
   readonly flipAngle: Tensor
+  /** Initial RF phase in rad. */
   readonly phase: Tensor
 
-  /** `flipAngle` and initial rf `phase` are in rad. */
+  /**
+   * @param flipAngle - Flip angle in rad.
+   * @param phase - Initial RF phase in rad.
+   */
   constructor(flipAngle: TensorLike, phase: TensorLike) {
     super()
     this.flipAngle = asTensor(flipAngle)
     this.phase = asTensor(phase)
   }
 
+  /**
+   * Apply the RF pulse to the EPG states. The pulse is scaled by `parameters.relativeB1`.
+   *
+   * @returns The EPG configuration states after the pulse and an empty list.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     return [rf(states, rfMatrix(this.flipAngle, this.phase, parameters.relativeB1)), []]
   }
 
+  /** Duration of the block: 0. */
   get duration(): Tensor {
     return tensor(0)
   }
@@ -288,21 +373,33 @@ export class RFBlock extends EPGBlock {
 
 /** Acquisition block. Leaves the states unchanged and returns the acquired signal. */
 export class AcquisitionBlock extends EPGBlock {
+  /**
+   * Acquire the signal of the EPG states.
+   *
+   * @returns The unchanged EPG configuration states and a list with the acquired signal of shape `(...)`.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     return [states, [acquisition(states, parameters.m0)]]
   }
 
+  /** Duration of the block: 0. */
   get duration(): Tensor {
     return tensor(0)
   }
 }
 
-/** Gradient dephasing block. */
+/** Gradient dephasing block: a "unit" gradient that increases the dephasing order of the transverse states by one. */
 export class GradientDephasingBlock extends EPGBlock {
+  /**
+   * Apply the gradient dephasing to the EPG states.
+   *
+   * @returns The EPG configuration states after the gradient and an empty list.
+   */
   forward(_parameters: Parameters, states: Tensor): BlockResult {
     return [gradientDephasing(states), []]
   }
 
+  /** Duration of the block: 0. */
   get duration(): Tensor {
     return tensor(0)
   }
@@ -319,14 +416,25 @@ export class GradientDephasingBlock extends EPGBlock {
  *   - relax for tr[i] - te[i]
  */
 export class FispBlock extends EPGBlock {
+  /** Flip angles of the RF pulses in rad, with shape `(time, ...)`. */
   readonly flipAngles: Tensor
+  /** Phases of the RF pulses in rad, with shape `(time, ...)`. */
   readonly rfPhases: Tensor
+  /** Echo time, with shape `(time, ...)`. */
   readonly te: Tensor
+  /** Repetition time, with shape `(time, ...)`. */
   readonly tr: Tensor
 
   /**
-   * `flipAngles` and `rfPhases` of the RF pulses are in rad, `te` is the echo time and `tr` the repetition time.
-   * All broadcast to shape `(time, ...)`.
+   * The four arguments broadcast with each other to the shape `(time, ...)`. The dimensions after `time` are aligned
+   * from the left with the dimensions of the parameters.
+   *
+   * @param flipAngles - Flip angles of the RF pulses in rad.
+   * @param rfPhases - Phases of the RF pulses in rad.
+   * @param te - Echo time.
+   * @param tr - Repetition time.
+   * @throws If the shapes cannot be broadcast, if an echo time is negative or if an echo time is longer than the
+   *   repetition time. The values are only checked if they are not given as tensors.
    */
   constructor(flipAngles: TensorLike, rfPhases: TensorLike, te: TensorLike, tr: TensorLike) {
     super()
@@ -351,11 +459,17 @@ export class FispBlock extends EPGBlock {
     assertNotNegative(te, 'Negative echo time')
   }
 
+  /** Duration of the block: the sum of the repetition times over the time dimension. */
   get duration(): Tensor {
     if (this.tr.rank === 0) return this.tr
     return this.tr.sum(0)
   }
 
+  /**
+   * Apply the FISP block to the EPG states.
+   *
+   * @returns The EPG configuration states after the block and the acquired signals, one of shape `(...)` per RF pulse.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     // +1 for time dimension
     const ndim = parameters.ndim + 1
@@ -390,11 +504,23 @@ export class FispBlock extends EPGBlock {
  *   - acquisition
  */
 export class TseBlock extends EPGBlock {
+  /** Flip angles of the refocusing RF pulses in rad, with shape `(time, ...)`. */
   readonly refocusingFlipAngles: Tensor
+  /** Phases of the refocusing RF pulses in rad, with shape `(time, ...)`. */
   readonly refocusingRfPhases: Tensor
+  /** Echo time. */
   readonly te: Tensor
 
-  /** `refocusingFlipAngles` and `refocusingRfPhases` are in rad and broadcast to `(time, ...)`, `te` is the echo time. */
+  /**
+   * The flip angles and phases broadcast with each other to the shape `(time, ...)`. The dimensions after `time` are
+   * aligned from the left with the dimensions of the parameters.
+   *
+   * @param refocusingFlipAngles - Flip angles of the refocusing RF pulses in rad.
+   * @param refocusingRfPhases - Phases of the refocusing RF pulses in rad.
+   * @param te - Echo time.
+   * @throws If the shapes cannot be broadcast or if the echo time is negative. The echo time is only checked if it is
+   *   not given as a tensor.
+   */
   constructor(refocusingFlipAngles: TensorLike, refocusingRfPhases: TensorLike, te: TensorLike) {
     super()
     const tensors = [refocusingFlipAngles, refocusingRfPhases].map(asTensor)
@@ -409,10 +535,19 @@ export class TseBlock extends EPGBlock {
     assertNotNegative(te, 'Negative echo time')
   }
 
+  /** Duration of the block: the echo time times the number of refocusing pulses. */
   get duration(): Tensor {
     return this.te.mul(this.refocusingFlipAngles.shape[0] ?? 1)
   }
 
+  /**
+   * Apply the TSE block to the EPG states.
+   *
+   * The excitation and the refocusing pulses are scaled by `parameters.relativeB1`.
+   *
+   * @returns The EPG configuration states after the block and the acquired signals, one of shape `(...)` per refocusing
+   *   pulse.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     // +1 for time dimension
     const [flipAngles, rfPhases] = unsqueezeTensorsRight([this.refocusingFlipAngles, this.refocusingRfPhases], parameters.ndim + 1)
@@ -433,22 +568,33 @@ export class TseBlock extends EPGBlock {
 /**
  * T1 inversion preparation block.
  *
- * The inversion pulse is assumed to be B1 insensitive.
+ * A 180° pulse followed by relaxation during the inversion time. The inversion pulse is assumed to be B1 insensitive.
  */
 export class InversionBlock extends EPGBlock {
+  /** Inversion time. */
   readonly inversionTime: Tensor
 
+  /**
+   * @param inversionTime - Inversion time, in the unit of `t1` and `t2`.
+   * @throws If the inversion time is negative. It is only checked if it is not given as a tensor.
+   */
   constructor(inversionTime: TensorLike) {
     super()
     this.inversionTime = asTensor(inversionTime)
     assertNotNegative(inversionTime, 'Negative inversion time')
   }
 
+  /**
+   * Apply the inversion block to the EPG states.
+   *
+   * @returns The EPG configuration states after the block and an empty list.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     const inverted = rf(states, rfMatrix(Math.PI, 0))
     return [relax(inverted, relaxMatrix(this.inversionTime, parameters.t1, parameters.t2)), []]
   }
 
+  /** Duration of the block: the inversion time. */
   get duration(): Tensor {
     return this.inversionTime
   }
@@ -457,19 +603,28 @@ export class InversionBlock extends EPGBlock {
 /**
  * T2 preparation block.
  *
- * Consists of a 90° pulse, relaxation during TE/2, 180° pulse, relaxation during TE/2 and a -90° pulse.
- * The pulses are assumed to be B1 insensitive.
+ * Consists of a 90° pulse, relaxation during TE/2, 180° pulse, relaxation during TE/2 and a -90° pulse, followed by a
+ * gradient dephasing as spoiler. The pulses are assumed to be B1 insensitive.
  */
 export class T2PrepBlock extends EPGBlock {
+  /** Echo time of the T2 preparation. */
   readonly te: Tensor
 
-  /** `te` is the echo time of the preparation. */
+  /**
+   * @param te - Echo time of the T2 preparation, in the unit of `t1` and `t2`.
+   * @throws If the echo time is negative. It is only checked if it is not given as a tensor.
+   */
   constructor(te: TensorLike) {
     super()
     this.te = asTensor(te)
     assertNotNegative(te, 'Negative echo time')
   }
 
+  /**
+   * Apply the T2 preparation block to the EPG states.
+   *
+   * @returns The EPG configuration states after the block and an empty list.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     // 90° pulse -> relaxation during TE/2 -> 180° pulse -> relaxation during TE/2 -> -90° pulse
     const te2Relax = relaxMatrix(this.te.mul(0.5), parameters.t1, parameters.t2)
@@ -482,6 +637,7 @@ export class T2PrepBlock extends EPGBlock {
     return [gradientDephasing(states), []]
   }
 
+  /** Duration of the block: the echo time of the preparation. */
   get duration(): Tensor {
     return this.te
   }
@@ -490,17 +646,25 @@ export class T2PrepBlock extends EPGBlock {
 /**
  * T1 rho preparation block.
  *
- * Consists of a 90° pulse, then T1 rho relaxation during a spin-lock pulse followed by a -90° pulse.
- * The pulses are assumed to be B1 insensitive. Without `t1Rho` in the parameters the states are unchanged.
+ * Consists of a 90° pulse, then T1 rho relaxation of the transverse states during a spin-lock pulse followed by a -90°
+ * pulse and a gradient dephasing as spoiler. The pulses are assumed to be B1 insensitive. Without `t1Rho` in the
+ * parameters the states are unchanged.
  */
 export class T1RhoPrepBlock extends EPGBlock {
+  /** Duration of the spin-lock pulse. */
   readonly spinLockDuration: Tensor
 
+  /** @param spinLockDuration - Duration of the spin-lock pulse, in the unit of `t1Rho`. */
   constructor(spinLockDuration: TensorLike) {
     super()
     this.spinLockDuration = asTensor(spinLockDuration)
   }
 
+  /**
+   * Apply the T1 rho preparation block to the EPG states.
+   *
+   * @returns The EPG configuration states after the block and an empty list.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     if (!parameters.t1Rho) return [states, []]
     // 90° pulse -> T1 rho relaxation during spin lock pulse -> -90° pulse
@@ -512,26 +676,39 @@ export class T1RhoPrepBlock extends EPGBlock {
     return [gradientDephasing(states), []]
   }
 
+  /** Duration of the block: the duration of the spin-lock pulse. */
   get duration(): Tensor {
     return this.spinLockDuration
   }
 }
 
-/** Delay block. */
+/** Delay block: relaxation and recovery during the delay time. */
 export class DelayBlock extends EPGBlock {
+  /** Delay time. */
   readonly delayTime: Tensor
 
+  /**
+   * @param delayTime - Delay time, in the unit of `t1` and `t2`. A tensor is aligned from the left with the dimensions
+   *   of the parameters.
+   * @throws If the delay time is negative. It is only checked if it is not given as a tensor.
+   */
   constructor(delayTime: TensorLike) {
     super()
     this.delayTime = asTensor(delayTime)
     assertNotNegative(delayTime, 'Negative delay time')
   }
 
+  /**
+   * Apply the delay block to the EPG states.
+   *
+   * @returns The EPG configuration states after the block and an empty list.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     const delayTime = unsqueezeRight(this.delayTime, Math.max(0, parameters.ndim - this.delayTime.rank))
     return [relax(states, relaxMatrix(delayTime, parameters.t1, parameters.t2)), []]
   }
 
+  /** Duration of the block: the delay time. */
   get duration(): Tensor {
     return this.delayTime
   }
@@ -557,24 +734,40 @@ function checkpointed(block: EPGBlock, parameters: Parameters, states: Tensor): 
 /**
  * Sequence of EPG blocks, such as preparation pulses, acquisition blocks and delays.
  *
- * Classic MRF with a single inversion pulse followed by a train of RF pulses with different flip angles
- * (Ma et al., Nature 495, 2013) is an `InversionBlock` followed by a `FispBlock` with varying flip angles.
- * A sequence is a block itself and can be nested to describe repetitions of the same blocks.
+ * Classic MRF with a single inversion pulse at the beginning followed by a train of RF pulses with different flip
+ * angles as described in [MA2013] is an `InversionBlock` followed by a `FispBlock` with varying flip angles.
+ *
+ * A sequence is a block itself and can be nested, i.e. used as a block in another `EPGSequence`, to describe
+ * acquisitions with multiple repetitions of the same blocks.
+ *
+ * References:
+ * - [MA2013] Ma, D et al. (2013) Magnetic resonance fingerprinting. Nature 495 http://dx.doi.org/10.1038/nature11971
  */
 export class EPGSequence extends EPGBlock {
+  /** The blocks of the sequence in the order in which they are applied. */
   readonly blocks: EPGBlock[]
 
+  /** @param blocks - Blocks such as RF pulses, delays and acquisitions. Empty by default. */
   constructor(blocks: readonly EPGBlock[] = []) {
     super()
     this.blocks = [...blocks]
   }
 
-  /** Add a block to the end of the sequence. */
+  /**
+   * Add a block to the end of the sequence.
+   *
+   * @returns This sequence, to chain calls.
+   */
   append(block: EPGBlock): this {
     this.blocks.push(block)
     return this
   }
 
+  /**
+   * Apply the blocks one after the other to the EPG states.
+   *
+   * @returns The EPG configuration states after the last block and the signals acquired by all blocks, in order.
+   */
   forward(parameters: Parameters, states: Tensor): BlockResult {
     const signals: Tensor[] = []
     for (const block of this.blocks) {
@@ -585,6 +778,7 @@ export class EPGSequence extends EPGBlock {
     return [states, signals]
   }
 
+  /** Duration of the sequence: the sum of the durations of its blocks. */
   get duration(): Tensor {
     return this.blocks.reduce((total, block) => total.add(block.duration), tensor(0))
   }
