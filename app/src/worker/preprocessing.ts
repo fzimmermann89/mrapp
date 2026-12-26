@@ -121,3 +121,21 @@ export async function imageScale(image: Tensor): Promise<number> {
   const high = Math.min(low + 1, values.length - 1);
   return Math.max(values[low] + (position - low) * (values[high] - values[low]), 2 ** -23);
 }
+
+/**
+ * Standard deviation of the noise in the real and in the imaginary part of images `(..., y, x)`: from the median of
+ * the diagonal differences of neighbouring pixels, which hold little of the image. Pixels that maps set to zero do
+ * not count.
+ */
+export async function noiseLevel(image: Tensor): Promise<number> {
+  const differences = await mr2.tidyAsync((own) =>
+    own(() => {
+      const along = (x: Tensor, dim: number) => x.narrow(dim, 1, x.shape.at(dim)! - 1).sub(x.narrow(dim, 0, x.shape.at(dim)! - 1));
+      const diagonal = along(along(image, -1), -2).div(2);
+      const parts = diagonal.dtype === "complex64" ? diagonal.viewAsReal() : diagonal;
+      return parts.abs().flatten().index([null, null, 1 + Math.floor(parts.size / 1e6)]);
+    }).data(),
+  );
+  const values = differences.filter((value) => value > 0).sort();
+  return Math.max((values[values.length >> 1] ?? 0) / 0.6745, 2 ** -23);
+}

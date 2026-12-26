@@ -18,6 +18,8 @@ export type PlaneNetwork = (plane: Tensor) => Promise<Tensor>;
 export interface ImageKind {
   coilwise: boolean;
   magnitude: boolean;
+  /** Standard deviation of the noise in the real and in the imaginary part, in the units of the planes. */
+  noise: number;
 }
 
 /** What `build` makes of the loaded file and the settings, and what else each role describes. */

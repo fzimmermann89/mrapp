@@ -2,7 +2,6 @@
 import * as mr2 from "mr2";
 import { fields, type Context, type ParamsOf } from "@/algorithms/algorithm";
 import { chosen, denoiser } from "@/networks";
-import { imageScale } from "./preprocessing";
 
 const { IData } = mr2.data;
 type IData = mr2.data.IData;
@@ -43,7 +42,7 @@ export const equalization = fields([
 async function denoiseImage(image: IData, params: ParamsOf<typeof denoising>, context: Context): Promise<IData> {
   const magnitude = params.post_input_mode === "magnitude";
   const kind = { coilwise: context.coils === 1 || image.data.shape.at(-4)! > 1, magnitude };
-  const denoise = await denoiser("post_denoiser", params, context, kind, await imageScale(image.data));
+  const denoise = await denoiser("post_denoiser", params, context, kind, image.data);
   if (!magnitude) return new IData(await denoise(image.data), image.header);
   const input = mr2.tidy(() => image.data.abs().cast("complex64"));
   const clean = await denoise(input);

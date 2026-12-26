@@ -1,7 +1,8 @@
 /** The registry of the built-in networks, and the loaded networks that the settings of a reconstruction choose. */
 import * as mr2 from "mr2";
 import type { Context } from "@/algorithms/algorithm";
-import { OWN_FILE, type Field } from "@/algorithms/schema";
+import { OWN_FILE, type Field, type Setting } from "@/algorithms/schema";
+import { imageScale, noiseLevel } from "@/worker/preprocessing";
 import { modlFastmri } from "./modlFastmri";
 import { download, onImages, plain, probe, type ImageKind, type Network } from "./network";
 import { scoreQmri } from "./scoreQmri";
@@ -37,6 +38,9 @@ export async function locate(ort: string, models: string): Promise<void> {
   );
 }
 
+/** The conditions of a setting of a network with the keys that its settings have for the network setting `key`. */
+const prefixed = (key: string, conditions: Setting["visible_when"] = {}) => Object.fromEntries(Object.entries(conditions).map(([name, values]) => [`${key}_${name}`, values]));
+
 /**
  * A field as the page shows it. A network setting becomes a choice between none if it is optional, the deployed
  * networks of its role, which its hint describes, and a file of the user, followed by the settings of those networks,
@@ -47,7 +51,7 @@ export function offered(field: Field): Field[] {
   const available = networks.filter(({ id, role }) => role === field.role && deployed.has(id));
   const choices = [...(field.optional ? ["none"] : []), ...available.map(({ id }) => id), OWN_FILE];
   const labels = { none: "Off", [OWN_FILE]: "Your ONNX file…", ...Object.fromEntries(available.map(({ id, name, megabytes }) => [id, `${name} (${megabytes} MB)`])) };
-  const settings = available.flatMap(({ id, fields }) => fields.map((setting) => ({ ...setting, key: `${field.key}_${setting.key}`, group: field.group, visible_when: { [field.key]: [id] } })));
+  const settings = available.flatMap(({ id, fields }) => fields.map((setting) => ({ ...setting, key: `${field.key}_${setting.key}`, group: field.group, visible_when: { [field.key]: [id], ...prefixed(field.key, setting.visible_when) } })));
   const description = [field.description, ...available.map(({ name, description }) => `${name}: ${description}`)].join(" ");
   return [{ ...field, description, default: choices[0], enum: choices, labels }, ...settings];
 }
@@ -99,8 +103,9 @@ export async function load<R extends Role>(
   return { network, model: await builtin(network, progress), settings };
 }
 
-/** The denoiser of complex images `(..., y, x)` of the kind `image` that the settings choose with `key`, at the reference intensity `scale`. */
-export async function denoiser(key: string, params: Record<string, unknown>, context: Context, image: ImageKind, scale: number) {
+/** The denoiser that the settings choose with `key` for complex images `(..., y, x)` of the kind `kind` with the intensity and the noise of `image`. */
+export async function denoiser(key: string, params: Record<string, unknown>, context: Context, kind: Omit<ImageKind, "noise">, image: mr2.Tensor) {
   const { network, model, settings } = await load("denoiser", key, params, context);
-  return onImages(network ? network.build(model, settings, image) : plain(model), scale);
+  const scale = await imageScale(image);
+  return onImages(network ? network.build(model, settings, { ...kind, noise: (await noiseLevel(image)) / scale }) : plain(model), scale);
 }

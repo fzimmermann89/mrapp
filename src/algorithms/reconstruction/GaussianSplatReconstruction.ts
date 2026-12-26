@@ -162,16 +162,20 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
       const indices = Array.from(keys.keys()).sort((i, j) => keys[j] - keys[i]).slice(0, n)
       const points = indices.map((index) => shape.map((size, d) => (Math.floor(index / strides[d]) % size) - Math.floor(size / 2)))
       points.forEach((point, k) => point.forEach((coordinate, d) => (centers[(b * ndim + d) * n + k] = coordinate)))
+      // the mean distance to the three nearest neighbours. Four standard deviations of a single blob span the field of view
       points.forEach((point, k) => {
-        // four standard deviations of a single blob span the field of view, so that all frequencies carry signal
-        let width = shape.map((size) => Math.max(size / 4, 1))
-        if (n > 1) {
-          // the mean distance to the three nearest neighbours
-          const distances = points.map((other) => Math.hypot(...other.map((coordinate, d) => coordinate - point[d]))).sort((a, c) => a - c)
-          const nearest = distances.slice(1, Math.min(4, n))
-          width = shape.map(() => nearest.reduce((a, c) => a + c, 0) / nearest.length)
+        const nearest = [Infinity, Infinity, Infinity]
+        for (let other = 0; other < n; other++) {
+          if (other === k) continue
+          let distance = 0
+          for (let d = 0; d < ndim; d++) distance += (points[other][d] - point[d]) ** 2
+          if (distance >= nearest[2]) continue
+          nearest[2] = distance
+          nearest.sort((i, j) => i - j)
         }
-        width.forEach((value, d) => (widths[(b * ndim + d) * n + k] = value))
+        const found = nearest.slice(0, n - 1)
+        const spacing = found.reduce((sum, distance) => sum + Math.sqrt(distance), 0) / found.length
+        shape.forEach((size, d) => (widths[(b * ndim + d) * n + k] = n > 1 ? spacing : Math.max(size / 4, 1)))
       })
     }
     return [tensor(centers, { shape: [...batch, ndim, n] }), tensor(widths, { shape: [...batch, ndim, n] })]

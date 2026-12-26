@@ -13,7 +13,7 @@ export const grappa = algorithm({
       description: "A radius of 2 uses 5 samples per axis.",
     },
     {
-      key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.01, minimum: 0,
+      key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.03, minimum: 0,
       description: "Increase to stabilize the GRAPPA kernel fit when calibration data are noisy.",
     },
   ],

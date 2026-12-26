@@ -10,15 +10,15 @@ export const gaussianSplat = algorithm({
     ...imageFields,
     ...densityCompensation,
     {
-      key: "gaussians", group: "solver", type: "integer", title: "Gaussians", default: 512, minimum: 1,
-      description: "Number of blobs per image or volume.",
+      key: "gaussians", group: "solver", type: "integer", title: "Gaussians", default: 4000, minimum: 1,
+      description: "Number of blobs per image or volume, at most one per voxel. More blobs show finer detail and take longer.",
     },
     {
-      key: "iterations", group: "solver", type: "integer", title: "Iterations", default: 500, minimum: 1,
+      key: "iterations", group: "solver", type: "integer", title: "Iterations", default: 150, minimum: 1,
       description: "Number of Adam steps.",
     },
     {
-      key: "learning_rate", group: "solver", type: "number", title: "Learning rate", default: 0.03, minimum: 1e-9,
+      key: "learning_rate", group: "solver", type: "number", title: "Learning rate", default: 0.1, minimum: 1e-9,
       description: "Adam step size for normalized intensities, centers and log widths.",
     },
     {
@@ -32,7 +32,7 @@ export const gaussianSplat = algorithm({
       dcf: await densityWeights(kdata, params),
       csm: await coilSensitivities(params.csm_algorithm, kdata, context),
       analytic: params.analytic,
-      nGaussians: params.gaussians,
+      nGaussians: Math.min(params.gaussians, kdata.header.reconMatrix.zyx.reduce((a, b) => a * b)),
       maxIterations: params.iterations,
       learningRate: params.learning_rate,
       seed: 0,

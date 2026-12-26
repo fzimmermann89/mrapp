@@ -1,6 +1,5 @@
 import * as mr2 from "mr2";
 import { denoiser } from "@/networks";
-import { imageScale } from "@/worker/preprocessing";
 import { algorithm } from "./algorithm";
 import { cgSolve, coilSensitivities, imageFields, iterations, startImage } from "./shared";
 
@@ -19,7 +18,7 @@ export const pnp = algorithm({
       description: "Each iteration denoises the image and fits it back to the measured data.",
     },
     {
-      key: "rho", group: "solver", type: "number", title: "ADMM penalty (ρ)", default: 0.1, minimum: 1e-9,
+      key: "rho", group: "solver", type: "number", title: "ADMM penalty (ρ)", default: 0.3, minimum: 1e-9,
       description: "Higher values give more weight to the denoiser during the data fit.",
     },
     ...cgSolve,
@@ -37,7 +36,7 @@ export const pnp = algorithm({
     });
     const start = await startImage(recon, kdata);
     const kind = { coilwise: kdata.shape.at(-4) === 1 || start.shape.at(-4)! > 1, magnitude: false };
-    recon.denoiser = await denoiser("denoiser", params, context, kind, await imageScale(start));
+    recon.denoiser = await denoiser("denoiser", params, context, kind, start);
     start.dispose();
     return recon.forward(kdata);
   },

@@ -10,7 +10,7 @@ export const sense = algorithm({
     ...imageFields,
     ...densityCompensation,
     {
-      key: "regularization", group: "solver", type: "number", title: "Regularization (λ)", default: 0.01, minimum: 0,
+      key: "regularization", group: "solver", type: "number", title: "Regularization (λ)", default: 0.1, minimum: 0,
       description: "Higher values suppress noise but can reduce fine detail. Zero disables Tikhonov regularization.",
     },
     {

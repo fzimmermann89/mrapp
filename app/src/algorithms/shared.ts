@@ -1,7 +1,7 @@
 /** Settings and steps that several reconstruction methods share. */
 import * as mr2 from "mr2";
 import { denoising, equalization } from "@/worker/postprocessing";
-import { imageScale, preprocessingFields } from "@/worker/preprocessing";
+import { noiseLevel, preprocessingFields } from "@/worker/preprocessing";
 import { fields, type Context, type ParamsOf } from "./algorithm";
 
 const { CsmData, DcfData } = mr2.data;
@@ -11,9 +11,9 @@ type KData = mr2.data.KData;
 export const common = fields([
   ...preprocessingFields,
   {
-    key: "csm_algorithm", group: "preprocessing", type: "string", title: "Coil sensitivity maps", default: "walsh",
+    key: "csm_algorithm", group: "preprocessing", type: "string", title: "Coil sensitivity maps", default: "espirit",
     enum: ["walsh", "inati", "espirit", "none"], labels: { espirit: "ESPIRiT" },
-    description: "Walsh and Inati estimate maps from coil images. ESPIRiT uses central k-space. None keeps coils separate.",
+    description: "ESPIRiT uses central k-space. Walsh and Inati estimate maps from coil images, which are folded if lines are missing. None keeps coils separate.",
   },
 ]);
 
@@ -40,8 +40,8 @@ export const regularized = fields([
     description: "Stop the initial CG solve when the relative residual falls below this value. Zero disables early stopping.",
   },
   {
-    key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.005, minimum: 0,
-    description: "Higher values favor a sparser or smoother image. Reduce the weight to preserve more fine detail.",
+    key: "regularization", group: "solver", type: "number", title: "Regularization", default: 0.6, minimum: 0,
+    description: "Weight relative to the noise measured in the image. Higher values smooth more, lower values preserve more fine detail.",
   },
   {
     key: "iterations", group: "solver", type: "integer", title: "Iterations", default: 60, minimum: 1,
@@ -87,7 +87,7 @@ export const densityWeights = (kdata: KData, params: ParamsOf<typeof densityComp
 /** The acquisition operator of a reconstruction, with coil combination if it has sensitivity maps. */
 export const acquisition = ({ fourierOp, csmOp }: mr2.algorithms.reconstruction.Reconstruction): mr2.operators.LinearOperator => (csmOp ? fourierOp.compose(csmOp) : fourierOp);
 
-/** Start of the regularized solvers: a few CG steps, the weight relative to the image intensity and the spatial dimensions. */
+/** Start of the regularized solvers: a few CG steps, the weight relative to the noise of the image and the spatial dimensions. */
 export async function initialImage(kdata: KData, params: ParamsOf<typeof common> & ParamsOf<typeof regularized>, context: Context) {
   const op = acquisition(await mr2.algorithms.reconstruction.DirectReconstruction.create({ kdata, csm: await coilSensitivities(params.csm_algorithm, kdata, context) }));
   const rhs = op.adjoint(kdata.data);
@@ -95,7 +95,7 @@ export async function initialImage(kdata: KData, params: ParamsOf<typeof common>
   const tolerance = params.cg_tolerance * (await rhs.norm().item());
   const image = await mr2.algorithms.cg(op.gram, rhs, { maxIterations: 5, tolerance });
   const dims = image.shape.at(-3) === 1 ? [-2, -1] : [-3, -2, -1];
-  return { op, image, weight: params.regularization * (await imageScale(image)), dims };
+  return { op, image, weight: params.regularization * (await noiseLevel(image)), dims };
 }
 
 /**
