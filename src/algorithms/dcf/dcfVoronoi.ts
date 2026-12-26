@@ -1,4 +1,6 @@
 /** 1D, 2D and 3D density compensation with the Voronoi method, computed on the host. */
+import Delaunator from 'delaunator'
+
 import { sizeOf, tensor } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 
@@ -24,12 +26,10 @@ function cells1d(values: ArrayLike<number>): Float32Array {
   return Float32Array.from(inverse, (u) => lengths[u] / counts[u])
 }
 
-/** Sites `(count, dim)` sorted into the cells of a uniform grid that has about one cell per site. */
+/** Sites `(count, 3)` sorted into the cells of a uniform grid that has about one cell per site. */
 class SiteGrid {
-  /** Coordinates of the sites, `dim` values per site. */
+  /** Coordinates (x, y, z) of the sites. */
   readonly points: Float64Array
-  /** Number of coordinates of a site. */
-  readonly dim: number
   /** Number of grid cells along each direction. */
   readonly perDim: number
   /** Edge length of a grid cell. */
@@ -43,18 +43,17 @@ class SiteGrid {
   /** Flat index of the grid cell of each site. */
   private readonly cellOf: Int32Array
 
-  /** Sort the sites `points`, which holds `dim` coordinates per site, into the grid. */
-  constructor(points: Float64Array, dim: number) {
-    const count = points.length / dim
-    const along = (k: number): Float64Array => points.filter((_, i) => i % dim === k)
+  /** Sort the sites into the grid. */
+  constructor(points: Float64Array) {
+    const count = points.length / 3
+    const along = (k: number): Float64Array => points.filter((_, i) => i % 3 === k)
     this.points = points
-    this.dim = dim
-    this.perDim = Math.max(1, Math.ceil(count ** (1 / dim)))
-    this.low = Array.from({ length: dim }, (_, k) => along(k).reduce((a, b) => Math.min(a, b)))
+    this.perDim = Math.max(1, Math.ceil(Math.cbrt(count)))
+    this.low = [0, 1, 2].map((k) => along(k).reduce((a, b) => Math.min(a, b)))
     const extent = Math.max(...this.low.map((low, k) => along(k).reduce((a, b) => Math.max(a, b)) - low))
     this.cellSize = extent / this.perDim || 1
-    this.cellOf = Int32Array.from({ length: count }, (_, i) => this.low.reduce((cell, _, k) => cell * this.perDim + this.cell(points[i * dim + k], k), 0))
-    this.start = new Int32Array(this.perDim ** dim + 1)
+    this.cellOf = Int32Array.from({ length: count }, (_, i) => this.low.reduce((cell, _, k) => cell * this.perDim + this.cell(points[i * 3 + k], k), 0))
+    this.start = new Int32Array(this.perDim ** 3 + 1)
     for (const cell of this.cellOf) this.start[cell + 1]++
     for (let cell = 0; cell < this.start.length - 1; cell++) this.start[cell + 1] += this.start[cell]
     const next = this.start.slice(0, -1)
@@ -70,7 +69,7 @@ class SiteGrid {
   /** Estimate of the distance between sites around site `i`, from the number of sites in its grid cell. */
   spacing(i: number): number {
     const cell = this.cellOf[i]
-    return this.cellSize / (this.start[cell + 1] - this.start[cell]) ** (1 / this.dim)
+    return this.cellSize / Math.cbrt(this.start[cell + 1] - this.start[cell])
   }
 
   /**
@@ -78,12 +77,8 @@ class SiteGrid {
    * directions, and whether all grid cells were searched.
    */
   near(i: number, radius: number, searched = -1): [sites: number[], complete: boolean] {
-    const { points, dim } = this
-    const range = [0, 1, 2].map((d) => {
-      const k = d - (3 - dim)
-      if (k < 0) return [0, 0]
-      return [this.cell(points[i * dim + k] - radius, k), this.cell(points[i * dim + k] + radius, k)]
-    })
+    const { points } = this
+    const range = [0, 1, 2].map((k) => [this.cell(points[i * 3 + k] - radius, k), this.cell(points[i * 3 + k] + radius, k)])
     const sites: number[] = []
     for (let a = range[0][0]; a <= range[0][1]; a++) {
       for (let b = range[1][0]; b <= range[1][1]; b++) {
@@ -91,12 +86,12 @@ class SiteGrid {
         for (let q = this.start[row + range[2][0]]; q < this.start[row + range[2][1] + 1]; q++) {
           const j = this.order[q]
           let distance = 0
-          for (let k = 0; k < dim; k++) distance = Math.max(distance, Math.abs(points[j * dim + k] - points[i * dim + k]))
+          for (let k = 0; k < 3; k++) distance = Math.max(distance, Math.abs(points[j * 3 + k] - points[i * 3 + k]))
           if (j !== i && distance <= radius && distance > searched) sites.push(j)
         }
       }
     }
-    return [sites, range.slice(3 - dim).every(([first, last]) => first === 0 && last === this.perDim - 1)]
+    return [sites, range.every(([first, last]) => first === 0 && last === this.perDim - 1)]
   }
 }
 
@@ -106,12 +101,10 @@ const SQUARE = [-1, -1, 1, -1, 1, 1, -1, 1]
 const NORMALS = [0, 1, 2, 3, 4, 5].map((f) => [0, 1, 2].map((k) => (k === f >> 1 ? 2 * (f % 2) - 1 : 0)))
 
 /**
- * Convex cell around a site that is cut by half-spaces: a polygon in the plane `z = 0` in 2D, or a polyhedron given
- * by its faces in 3D. Coordinates are relative to the site. The buffers are reused for all cells.
+ * Convex polyhedron around a site that is cut by half-spaces, given by its faces. Coordinates are relative to the
+ * site. The buffers are reused for all cells.
  */
 class Cell {
-  /** 2 for a polygon, 3 for a polyhedron. */
-  readonly dim: number
   /** Largest squared distance of a vertex from the site. */
   reach = 0
   /** Vertices (x, y, z) of the faces one after the other, and buffers for the faces after a cut and for the new face. */
@@ -131,16 +124,10 @@ class Cell {
   private distances = new Float64Array(1)
   private nearestFirst = new Uint32Array(1)
 
-  /** Create the buffers for cells in `dim` dimensions. Call `reset` before the first cut. */
-  constructor(dim: number) {
-    this.dim = dim
-  }
-
-  /** Start with the square or cube with half side `halfSide`. */
+  /** Start with the cube with half side `halfSide`. */
   reset(halfSide: number): this {
     this.ends.length = 0
-    if (this.dim === 2) this.ends.push(this.square(0, 0, 1, 0, halfSide, this.vertices, 0))
-    for (let f = 0; f < 6 && this.dim === 3; f++) {
+    for (let f = 0; f < 6; f++) {
       const [x, y, z] = NORMALS[f]
       this.ends.push(this.square(x, y, z, halfSide, halfSide, this.vertices, 12 * f))
       this.planes.splice(4 * f, 4, x, y, z, halfSide)
@@ -204,20 +191,18 @@ class Cell {
       vertices.set(this.vertices)
       Object.assign(this, { vertices, next, cap, nextCap })
     }
-    // the new face of a polyhedron is a square in the cutting plane, cut by the planes of the faces that are cut
+    // the new face is a square in the cutting plane, cut by the planes of the faces that are cut
     let [nFaces, start, to, capEnd, cutOff] = [0, 0, 0, 0, false]
     for (let f = 0; f < ends.length; f++) {
       const end = this.clip(this.vertices, start, ends[f], this.next, to, x, y, z, offset)
       start = ends[f]
       if (this.changed) {
         cutOff = true
-        if (this.dim === 3) {
-          capEnd ||= this.square(x, y, z, offset, 2 * Math.sqrt(this.reach), this.cap, 0)
-          capEnd = this.clip(this.cap, 0, capEnd, this.nextCap, 0, planes[4 * f], planes[4 * f + 1], planes[4 * f + 2], planes[4 * f + 3])
-          ;[this.cap, this.nextCap] = [this.nextCap, this.cap]
-        }
+        capEnd ||= this.square(x, y, z, offset, 2 * Math.sqrt(this.reach), this.cap, 0)
+        capEnd = this.clip(this.cap, 0, capEnd, this.nextCap, 0, planes[4 * f], planes[4 * f + 1], planes[4 * f + 2], planes[4 * f + 3])
+        ;[this.cap, this.nextCap] = [this.nextCap, this.cap]
       }
-      if (end - to < 9 && this.dim === 3) continue
+      if (end - to < 9) continue
       for (let k = 0; k < 4; k++) planes[4 * nFaces + k] = planes[4 * f + k]
       ends[nFaces++] = to = end
     }
@@ -251,9 +236,8 @@ class Cell {
     this.reach = reach
   }
 
-  /** Cut by the bisectors between site `i` of `points` `(count, dim)` and the sites `others`, in the order of their distance. */
+  /** Cut by the bisectors between site `i` of `points` `(count, 3)` and the sites `others`, in the order of their distance. */
   cutByBisectors(points: Float64Array, i: number, others: number[]): void {
-    const dim = this.dim
     if (this.distances.length < others.length) {
       this.distances = new Float64Array(2 * others.length)
       this.relative = new Float64Array(6 * others.length)
@@ -262,8 +246,8 @@ class Cell {
     const { relative, distances, nearestFirst } = this
     others.forEach((j, n) => {
       distances[n] = 0
-      for (let k = 0; k < dim; k++) {
-        relative[n * 3 + k] = points[j * dim + k] - points[i * dim + k]
+      for (let k = 0; k < 3; k++) {
+        relative[n * 3 + k] = points[j * 3 + k] - points[i * 3 + k]
         distances[n] += relative[n * 3 + k] ** 2
       }
       // insertion sort: the few neighbours come in no particular order
@@ -279,18 +263,17 @@ class Cell {
     }
   }
 
-  /** Keep the part within the square or cube with half side `halfSide`. */
+  /** Keep the part within the cube with half side `halfSide`. */
   cutToCube(halfSide: number): void {
-    for (const [x, y, z] of NORMALS.slice(0, 2 * this.dim)) this.cut(x, y, z, halfSide)
+    for (const [x, y, z] of NORMALS) this.cut(x, y, z, halfSide)
   }
 
-  /** Area of the polygon or volume of the polyhedron. */
+  /** Volume of the polyhedron. */
   measure(): number {
     const v = this.vertices
     let [total, start] = [0, 0]
     for (const end of this.ends) {
-      for (let i = 0, j = end - 3; this.dim === 2 && i < end; j = i, i += 3) total += Math.abs(v[j] * v[i + 1] - v[j + 1] * v[i]) / 2
-      for (let i = start + 3; this.dim === 3 && i < end - 3; i += 3) {
+      for (let i = start + 3; i < end - 3; i += 3) {
         const det =
           v[start] * (v[i + 1] * v[i + 5] - v[i + 2] * v[i + 4]) -
           v[start + 1] * (v[i] * v[i + 5] - v[i + 2] * v[i + 3]) +
@@ -310,29 +293,59 @@ const quantile = (sorted: ArrayLike<number>, q: number): number => {
   return sorted[below] + (position - below) * (sorted[Math.min(below + 1, sorted.length - 1)] - sorted[below])
 }
 
+/** The sites `points` of shape `(count, dim)`, followed by the `2^dim` corners of a large box around them. */
+function withCorners(points: Float64Array, dim: number): Float64Array {
+  const side = 10 * points.reduce((a, b) => Math.max(a, Math.abs(b)), 0)
+  const all = new Float64Array(points.length + 2 ** dim * dim)
+  all.set(points)
+  for (let p = points.length; p < all.length; p++) all[p] = ((p / dim) >> (p % dim)) & 1 ? side : -side
+  return all
+}
+
 /**
- * Areas or volumes of the Voronoi cells of the distinct sites `points` of shape `(count, dim)`, with corner
- * points of a large bounding box as additional sites.
+ * Areas of the Voronoi cells of the distinct sites `points` of shape `(count, 2)`, with corner points of a large
+ * bounding box as additional sites.
+ *
+ * The perpendicular bisectors split each triangle of the Delaunay triangulation into the parts nearest to its
+ * corners. A side contributes an eighth of its squared length times the cotangent of the opposite angle to the
+ * cells of both of its ends. The contributions are negative for obtuse angles and sum up to the area.
+ */
+function cellAreas(points: Float64Array): Float64Array {
+  const sites = withCorners(points, 2)
+  const { triangles } = new Delaunator(sites)
+  const areas = new Float64Array(sites.length / 2)
+  for (let t = 0; t < triangles.length; t++) {
+    const first = t - (t % 3)
+    const [a, b, c] = [triangles[t], triangles[first + ((t + 1) % 3)], triangles[first + ((t + 2) % 3)]]
+    const [ux, uy] = [sites[2 * a] - sites[2 * c], sites[2 * a + 1] - sites[2 * c + 1]]
+    const [vx, vy] = [sites[2 * b] - sites[2 * c], sites[2 * b + 1] - sites[2 * c + 1]]
+    const part = (((ux - vx) ** 2 + (uy - vy) ** 2) * (ux * vx + uy * vy)) / Math.abs(ux * vy - uy * vx) / 8
+    areas[a] += part
+    areas[b] += part
+  }
+  return areas.subarray(0, points.length / 2)
+}
+
+/**
+ * Volumes of the Voronoi cells of the distinct sites `points` of shape `(count, 3)`, with corner points of a large
+ * bounding box as additional sites.
  *
  * The neighbours of a site are searched in a growing surrounding, up to a limit. A cell is final once no site
  * outside of the surrounding can cut it; otherwise its part in a smaller cube is a lower bound of its size. If
  * this bound makes it an outlier for certain it is not refined, as outliers are replaced anyway. The other cells
  * are computed again with a larger limit.
  */
-function cellMeasures(points: Float64Array, dim: number): Float64Array {
-  const count = points.length / dim
-  const grid = new SiteGrid(points, dim)
-  const furthest = points.reduce((a, b) => Math.max(a, Math.abs(b)), 0)
-  const corners = Array.from({ length: 2 ** dim }, (_, c) => count + c)
-  const withCorners = new Float64Array((count + corners.length) * dim)
-  withCorners.set(points)
-  for (let p = points.length; p < withCorners.length; p++) withCorners[p] = ((p / dim) >> (p % dim)) & 1 ? 10 * furthest : -10 * furthest
-  const measures = new Float64Array(count)
-  const cell = new Cell(dim)
-  let pending = Array.from(measures.keys())
+function cellVolumes(points: Float64Array): Float64Array {
+  const count = points.length / 3
+  const grid = new SiteGrid(points)
+  const sites = withCorners(points, 3)
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((c) => count + c)
+  const volumes = new Float64Array(count)
+  const cell = new Cell()
+  let pending = Array.from(volumes.keys())
   for (let limit = 4; pending.length; limit *= 2) {
     pending = pending.filter((i) => {
-      cell.reset(40 * furthest).cutByBisectors(withCorners, i, corners)
+      cell.reset(4 * Math.abs(sites.at(-1)!)).cutByBisectors(sites, i, corners)
       let [radius, searched, closed] = [2 * grid.spacing(i), -1, false]
       for (;;) {
         const [neighbours, complete] = grid.near(i, radius, searched)
@@ -344,19 +357,19 @@ function cellMeasures(points: Float64Array, dim: number): Float64Array {
         ;[radius, searched] = [next, radius]
       }
       // sites outside of the searched surrounding cannot cut a cube of this size
-      if (!closed) cell.cutToCube(radius / (1 + Math.sqrt(dim)))
-      measures[i] = cell.measure()
+      if (!closed) cell.cutToCube(radius / (1 + Math.sqrt(3)))
+      volumes[i] = cell.measure()
       return !closed
     })
     const open = new Set(pending)
-    const closed = measures.filter((_, i) => !open.has(i)).sort()
+    const closed = volumes.filter((_, i) => !open.has(i)).sort()
     if (Math.ceil(0.75 * (count - 1)) >= closed.length) continue
     // the bound is largest with the upper quartile of infinite open cells and the lower quartile of their lower bounds
     const upper = quantile(Float64Array.from({ length: count }, (_, i) => closed[Math.min(i, closed.length - 1)]), 0.75)
-    const bound = 2.5 * upper - 1.5 * quantile(measures.slice().sort(), 0.25)
-    pending = pending.filter((i) => measures[i] <= bound)
+    const bound = 2.5 * upper - 1.5 * quantile(volumes.slice().sort(), 0.25)
+    pending = pending.filter((i) => volumes[i] <= bound)
   }
-  return measures
+  return volumes
 }
 
 /**
@@ -365,7 +378,7 @@ function cellMeasures(points: Float64Array, dim: number): Float64Array {
  */
 function mergeClose(points: Float64Array, tolerance: number): Int32Array {
   const count = points.length / 3
-  const grid = new SiteGrid(points, 3)
+  const grid = new SiteGrid(points)
   const owner = Int32Array.from({ length: count }, (_, i) => i)
   const assigned = new Uint8Array(count)
   const close = (i: number, j: number): boolean => Math.hypot(points[3 * i] - points[3 * j], points[3 * i + 1] - points[3 * j + 1], points[3 * i + 2] - points[3 * j + 2]) <= tolerance
@@ -418,7 +431,7 @@ function cells2d3d(coordinates: readonly ArrayLike<number>[]): Float32Array {
   for (const u of inverse) counts[u]++
 
   // cells that are unbounded without the corner points are outliers and get the mean of the largest 1% of the others
-  const dcf = cellMeasures(points, dim)
+  const dcf = dim === 2 ? cellAreas(points) : cellVolumes(points)
   const sorted = dcf.slice().sort()
   // values above the upper quartile plus 1.5 times the interquartile range are outliers
   const bound = 2.5 * quantile(sorted, 0.75) - 1.5 * quantile(sorted, 0.25)
