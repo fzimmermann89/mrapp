@@ -134,96 +134,19 @@ export function VolumeViewer({ id, resultShape, renderHeader }: VolumeViewerProp
     },
   });
 
-  function renderPane(windowStats: typeof stats) {
-    const low = windowStats.data?.p01 ?? 0;
-    const high = windowStats.data?.p99 ?? 1;
-    const autoRange: [number, number] = display.component === "phase" ? [-Math.PI, Math.PI] : [low, high];
-    const ranges: Record<Preset, [number, number]> = {
-      auto: autoRange,
-      full: windowStats.data?.extent ?? autoRange,
-      robust: windowStats.data?.robust ?? autoRange,
-      zero: [0, windowStats.data?.robust[1] || high],
-    };
-    const windowRange = typeof setting === "string" ? ranges[setting] : setting;
-    function changeWindow(next: Preset | Point) {
-      setWindow(next);
-      if (windowStats.isError && typeof next === "string") void windowStats.refetch();
-    }
-
-    return (
-      <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-black">
-          <div className="relative flex flex-1 min-w-0 min-h-0 bg-black text-slate-200 [color-scheme:dark] @container">
-            <div
-              className={`grid flex-1 min-w-0 min-h-0 gap-px bg-white/10 ${linked ? "grid-cols-2 grid-rows-2 md:grid-cols-[1.65fr_1fr]" : "grid-cols-1 grid-rows-1"}`}
-            >
-              {activePlanes.map((plane) => {
-                const axis = planes.indexOf(plane);
-                const stack = !is3D && scrollBatch >= 0;
-                return (
-                  <SliceCanvas
-                    key={plane}
-                    display={display}
-                    onActivate={() => {
-                      activeAxis.current = axis;
-                    }}
-                    onZoom={setZoom}
-                    onWindow={changeWindow}
-                    smooth={smooth}
-                    invert={invert}
-                    overlays={overlays}
-                    crosshair={crosshair}
-                    space={space}
-                    jobId={id}
-                    offset={offsets[plane] ?? [0, 0]}
-                    onPan={(offset) => setOffsets({ ...offsets, [plane]: offset })}
-                    orientation={plane}
-                    batch={batch}
-                    position={position}
-                    spacing={spacing}
-                    dimensions={!linked || axis === 0 ? size : undefined}
-                    showSpacing={!!windowStats.data}
-                    linked={linked}
-                    onPosition={setPosition}
-                    zoom={zoom}
-                    colormap={colormap}
-                    windowRange={windowRange}
-                    axis={axis}
-                    navigation={{
-                      label: stack ? (labels[scrollBatch] ?? `Dim ${scrollBatch + 1}`) : "ZYX"[axis],
-                      index: stack ? batch[scrollBatch] : position[axis],
-                      count: stack ? batchDims[scrollBatch] : size[axis],
-                      onChange: (i) =>
-                        stack
-                          ? changeBatch(scrollBatch, i)
-                          : setPosition(position.map((v, j) => (j === axis ? i : v))),
-                    }}
-                  />
-                );
-              })}
-            </div>
-            <WindowControls
-              range={windowRange}
-              colormap={colormap}
-              onColormap={setColormap}
-              onChange={changeWindow}
-              stats={windowStats.data}
-              invert={invert}
-              onInvert={() => setInvert(!invert)}
-              smooth={smooth}
-              onSmooth={() => setSmooth(!smooth)}
-              magnitude={display.component === "magnitude"}
-              unit={display.component === "phase" ? "rad" : undefined}
-              preset={typeof setting === "string" ? setting : "manual"}
-              onPreset={changeWindow}
-            />
-            {windowStats.isError && (
-              <span role="alert" className="absolute top-2 left-3 text-xs text-amber-300">
-                Auto window unavailable
-              </span>
-            )}
-          </div>
-      </div>
-    );
+  const low = stats.data?.p01 ?? 0;
+  const high = stats.data?.p99 ?? 1;
+  const autoRange: [number, number] = display.component === "phase" ? [-Math.PI, Math.PI] : [low, high];
+  const ranges: Record<Preset, [number, number]> = {
+    auto: autoRange,
+    full: stats.data?.extent ?? autoRange,
+    robust: stats.data?.robust ?? autoRange,
+    zero: [0, stats.data?.robust[1] || high],
+  };
+  const windowRange = typeof setting === "string" ? ranges[setting] : setting;
+  function changeWindow(next: Preset | Point) {
+    setWindow(next);
+    if (stats.isError && typeof next === "string") void stats.refetch();
   }
 
   return (
@@ -323,7 +246,78 @@ export function VolumeViewer({ id, resultShape, renderHeader }: VolumeViewerProp
         </ViewerToolbar>,
       )}
       <div className="flex flex-1 min-h-0 gap-px bg-white/20 portrait:max-lg:flex-col">
-        {renderPane(stats)}
+        <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-black">
+          <div className="relative flex flex-1 min-w-0 min-h-0 bg-black text-slate-200 [color-scheme:dark] @container">
+            <div
+              className={`grid flex-1 min-w-0 min-h-0 gap-px bg-white/10 ${linked ? "grid-cols-2 grid-rows-2 md:grid-cols-[1.65fr_1fr]" : "grid-cols-1 grid-rows-1"}`}
+            >
+              {activePlanes.map((plane) => {
+                const axis = planes.indexOf(plane);
+                const stack = !is3D && scrollBatch >= 0;
+                return (
+                  <SliceCanvas
+                    key={plane}
+                    display={display}
+                    onActivate={() => {
+                      activeAxis.current = axis;
+                    }}
+                    onZoom={setZoom}
+                    onWindow={changeWindow}
+                    smooth={smooth}
+                    invert={invert}
+                    overlays={overlays}
+                    crosshair={crosshair}
+                    space={space}
+                    jobId={id}
+                    offset={offsets[plane] ?? [0, 0]}
+                    onPan={(offset) => setOffsets({ ...offsets, [plane]: offset })}
+                    orientation={plane}
+                    batch={batch}
+                    position={position}
+                    spacing={spacing}
+                    dimensions={!linked || axis === 0 ? size : undefined}
+                    showSpacing={!!stats.data}
+                    linked={linked}
+                    onPosition={setPosition}
+                    zoom={zoom}
+                    colormap={colormap}
+                    windowRange={windowRange}
+                    axis={axis}
+                    navigation={{
+                      label: stack ? (labels[scrollBatch] ?? `Dim ${scrollBatch + 1}`) : "ZYX"[axis],
+                      index: stack ? batch[scrollBatch] : position[axis],
+                      count: stack ? batchDims[scrollBatch] : size[axis],
+                      onChange: (i) =>
+                        stack
+                          ? changeBatch(scrollBatch, i)
+                          : setPosition(position.map((v, j) => (j === axis ? i : v))),
+                    }}
+                  />
+                );
+              })}
+            </div>
+            <WindowControls
+              range={windowRange}
+              colormap={colormap}
+              onColormap={setColormap}
+              onChange={changeWindow}
+              stats={stats.data}
+              invert={invert}
+              onInvert={() => setInvert(!invert)}
+              smooth={smooth}
+              onSmooth={() => setSmooth(!smooth)}
+              magnitude={display.component === "magnitude"}
+              unit={display.component === "phase" ? "rad" : undefined}
+              preset={typeof setting === "string" ? setting : "manual"}
+              onPreset={changeWindow}
+            />
+            {stats.isError && (
+              <span role="alert" className="absolute top-2 left-3 text-xs text-amber-300">
+                Auto window unavailable
+              </span>
+            )}
+          </div>
+        </div>
       </div>
       {help && (
         <ViewerHelp

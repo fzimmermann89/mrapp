@@ -112,14 +112,17 @@ export async function separateSliceStacks<T extends KData | IData>(data: T): Pro
   return data.rearrange("(b s) c z y x -> b s c z y x", { s: count }) as T;
 }
 
+/** The `q`-th percentile of ascending values, interpolated between the nearest two. */
+export function percentile(sorted: ArrayLike<number>, q: number): number {
+  const position = (q / 100) * (sorted.length - 1);
+  const low = Math.floor(position);
+  return sorted[low] + (position - low) * (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]);
+}
+
 /** Reference intensity in scanner units, shared across slices and contrasts: the 99th percentile of the magnitude. */
 export async function imageScale(image: Tensor): Promise<number> {
   const values = await mr2.tidyAsync((own) => own(() => image.abs().flatten().index([null, null, 1 + Math.floor(image.size / 1e6)])).data());
-  values.sort();
-  const position = 0.99 * (values.length - 1);
-  const low = Math.floor(position);
-  const high = Math.min(low + 1, values.length - 1);
-  return Math.max(values[low] + (position - low) * (values[high] - values[low]), 2 ** -23);
+  return Math.max(percentile(values.sort(), 99), 2 ** -23);
 }
 
 /**

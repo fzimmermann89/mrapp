@@ -2,6 +2,20 @@ import { FastFourierOp } from '../../operators/FastFourierOp.ts'
 import { normalizeDim, normalizeDims, polar, stack, tensor, tidy, tidyAsync, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 
+/**
+ * Check the arguments of the partial Fourier reconstructions.
+ *
+ * @returns The Fourier operator along `dims`, the nonnegative partial Fourier axis, and the mask with the shape of
+ *   `kspace`.
+ */
+export function partialFourierSetup(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number): { fourierOp: FastFourierOp; axis: number; mask: Tensor } {
+  if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')
+  const fourierDims = normalizeDims(dims, kspace.rank)
+  const axis = normalizeDim(partialFourierDim, kspace.rank)
+  if (!fourierDims.includes(axis)) throw new Error('Fourier dimensions must be non-empty and include partialFourierDim.')
+  return { fourierOp: new FastFourierOp({ dims: fourierDims }), axis, mask: acquiredMask.expand(kspace.shape) }
+}
+
 /** Acquired part of a partial Fourier axis, as found by {@link partialFourierCenter}. */
 export interface PartialFourierCenter {
   /**
@@ -64,13 +78,8 @@ export async function partialFourierCenter(acquiredMask: Tensor, axis: number): 
  *   `partialFourierDim`.
  */
 export async function homodyne(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number): Promise<Tensor> {
-  if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')
-  const fourierDims = normalizeDims(dims, kspace.rank)
-  const axis = normalizeDim(partialFourierDim, kspace.rank)
-  if (!fourierDims.includes(axis)) throw new Error('Fourier dimensions must be non-empty and include partialFourierDim.')
-  const fourierOp = new FastFourierOp({ dims: fourierDims })
   return tidyAsync(async (own) => {
-    const mask = own(() => acquiredMask.expand(kspace.shape))
+    const { fourierOp, axis, mask } = own(() => partialFourierSetup(kspace, acquiredMask, dims, partialFourierDim))
     const support = own(await partialFourierCenter(mask, axis))
     if (!support) return kspace
     const { center, radius, side } = support

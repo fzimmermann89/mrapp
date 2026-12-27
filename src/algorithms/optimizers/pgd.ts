@@ -5,7 +5,7 @@ import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunc
 import { tidy, valueAndGrad, vdot } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import type { OptimizerStatus } from './OptimizerStatus.ts'
-import { evaluate } from './parameters.ts'
+import { evaluate, separableSum } from './parameters.ts'
 import type { Objective } from './parameters.ts'
 
 /** Status that {@link pgd} passes to its callback. */
@@ -82,7 +82,7 @@ export async function pgd<T extends Output>(
   let stepsize = options.stepsize ?? 1
   if (!(backtrackFactor >= 0 && backtrackFactor <= 1)) throw new Error('Backtracking factor must be in the range [0, 1].')
   const backtracking = Math.abs(backtrackFactor - 1) > 1e-9
-  const gSum = g instanceof ProximableFunctionalSeparableSum ? g : new ProximableFunctionalSeparableSum(g)
+  const gSum = separableSum(g)
   const objective = (...x: Tensor[]): Tensor => evaluate(f, x).add(gSum.forward(...x))
 
   let state = { x: outputs(initialValue).map((x) => x.detach()), y: outputs(initialValue).map((x) => x.detach()) }
@@ -92,7 +92,7 @@ export async function pgd<T extends Output>(
     const [fY, gradient] = tidy(() => valueAndGrad((...p) => evaluate(f, p), y))
     let x: Tensor[] = []
     for (;;) {
-      if (!(stepsize > 1e-30)) throw new Error(backtracking ? 'After backtracking, the stepsize became to small.' : 'Stepsize to small.')
+      if (!(stepsize > 1e-30)) throw new Error(backtracking ? 'After backtracking, the stepsize became too small.' : 'Stepsize too small.')
       const step = stepsize
       x = tidy(() =>
         gSum.prox(

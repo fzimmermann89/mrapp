@@ -1,7 +1,7 @@
 /** 1D, 2D and 3D density compensation with the Voronoi method, computed on the host. */
 import Delaunator from 'delaunator'
 
-import { sizeOf, tensor } from '../../tensor/index.ts'
+import { bucketOrder, sizeOf, tensor } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 
 /** Density compensation of the samples `values` of a 1D trajectory: the length of the Voronoi cell of each sample. */
@@ -53,12 +53,7 @@ class SiteGrid {
     const extent = Math.max(...this.low.map((low, k) => along(k).reduce((a, b) => Math.max(a, b)) - low))
     this.cellSize = extent / this.perDim || 1
     this.cellOf = Int32Array.from({ length: count }, (_, i) => this.low.reduce((cell, _, k) => cell * this.perDim + this.cell(points[i * 3 + k], k), 0))
-    this.start = new Int32Array(this.perDim ** 3 + 1)
-    for (const cell of this.cellOf) this.start[cell + 1]++
-    for (let cell = 0; cell < this.start.length - 1; cell++) this.start[cell + 1] += this.start[cell]
-    const next = this.start.slice(0, -1)
-    this.order = new Int32Array(count)
-    this.cellOf.forEach((cell, i) => (this.order[next[cell]++] = i))
+    ;[this.order, this.start] = bucketOrder(this.cellOf, this.perDim ** 3)
   }
 
   /** Index along direction `k` of the grid cell that contains the coordinate `x`. */

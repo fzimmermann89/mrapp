@@ -169,7 +169,6 @@ export function destroy(): void {
   current = new WeakSet()
   staging.clear()
   for (const cache of [evicted, pipelines, layouts, metaGroups, bound, shared]) cache.clear()
-  sources.length = 0
   metaBuffer?.destroy()
   metaBuffer = undefined
   pooledBytes = counters.allocatedBytes = 0
@@ -423,24 +422,6 @@ function groupOf(bindings: GPUBinding[]): GPUBindGroup {
 const split = (bindings: GPUBinding[]): GPUBinding[][] =>
   [bindings.slice(0, 1), bindings.slice(1, 2), bindings.slice(2)].slice(0, GROUPS - 1).filter((part) => part.length)
 
-/** A compiled kernel: its name with the access to its buffers, its WGSL and the access of each of its bind groups. */
-export interface KernelSource {
-  /** Key of the kernel and access pattern of its buffers, separated by `|`. */
-  signature: string
-  /** WGSL with the buffers spread over the bind groups. */
-  code: string
-  /** Access pattern of each bind group after that of the meta buffer. */
-  groups: string[]
-}
-/** The kernels compiled on this device. */
-const sources: KernelSource[] = []
-
-/** Descriptor of the compute pipeline of a kernel. */
-const pipelineDescriptor = (source: KernelSource): GPUComputePipelineDescriptor => ({
-  layout: getDevice().createPipelineLayout({ bindGroupLayouts: ['m', ...source.groups].map(layoutOf) }),
-  compute: { module: getDevice().createShaderModule({ code: source.code, label: source.signature }), entryPoint: 'main' },
-})
-
 /** The pipeline of the kernel `key` for `bindings`, compiled on first use from `wgsl()`. */
 function pipelineOf(key: string, wgsl: () => string, bindings: GPUBinding[]): GPUComputePipeline {
   const signature = `${key}|${pattern(bindings)}`
@@ -451,34 +432,13 @@ function pipelineOf(key: string, wgsl: () => string, bindings: GPUBinding[]): GP
       const k = Number(binding)
       return `@group(${Math.min(k, GROUPS - 1)}) @binding(${Math.max(0, k - GROUPS + 1)})`
     })
-    sources.push({ signature, code, groups: split(bindings).map(pattern) })
-    pipeline = getDevice().createComputePipeline(pipelineDescriptor(sources.at(-1)!))
+    pipeline = getDevice().createComputePipeline({
+      layout: getDevice().createPipelineLayout({ bindGroupLayouts: ['m', ...split(bindings).map(pattern)].map(layoutOf) }),
+      compute: { module: getDevice().createShaderModule({ code, label: signature }), entryPoint: 'main' },
+    })
     pipelines.set(signature, pipeline)
   }
   return pipeline
-}
-
-/**
- * The kernels compiled so far, in the order of first use. Stored, e.g. as JSON, they let a later session compile them
- * ahead with `precompile`. Empty on the CPU backend.
- */
-export const kernels = (): KernelSource[] => [...sources]
-
-/**
- * Compile `kernels` of an earlier session, all at once and without blocking.
- *
- * A kernel is otherwise compiled when it is first used, one after the other, which takes most of the time of the first
- * reconstruction in a browser. Does nothing on the CPU backend.
- *
- * @param kernels - Result of `kernels()` of an earlier session.
- */
-export async function precompile(kernels: KernelSource[]): Promise<void> {
-  // the kernels of the CPU backend are compiled with its module
-  if (cpu.active()) return
-  const missing = kernels.filter((source) => !pipelines.has(source.signature))
-  const compiled = await Promise.all(missing.map((source) => getDevice().createComputePipelineAsync(pipelineDescriptor(source))))
-  missing.forEach((source, k) => pipelines.set(source.signature, compiled[k]))
-  sources.push(...missing)
 }
 
 /** Reserve the part of the meta buffer for `meta` and return its bind group. Its offset is `metaUsed`. */

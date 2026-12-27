@@ -43,6 +43,16 @@ export abstract class Reconstruction {
   /** Fourier operator `F`, from images `(*other, coils, z, y, x)` to k-space `(*other, coils, k2, k1, k0)`. */
   fourierOp!: LinearOperator
 
+  /** Acquisition operator `A = F S`, or `F` without coil combination. */
+  get acquisitionOp(): LinearOperator {
+    return this.csmOp === null ? this.fourierOp : this.fourierOp.compose(this.csmOp)
+  }
+
+  /** K-space data prewhitened with `noise`, or `kdata` itself without noise. */
+  protected prewhiten(kdata: KData): KData {
+    return this.noise === null ? kdata : prewhitenKspace(kdata, this.noise)
+  }
+
   /**
    * Apply the reconstruction.
    *
@@ -117,8 +127,7 @@ export abstract class Reconstruction {
     const image = tidy(() => {
       const noiseData = noise === null ? this.noise : noise
       if (noiseData) kdata = prewhitenKspace(kdata, noiseData)
-      let operator = this.fourierOp
-      if (csm === null && this.csmOp !== null) operator = operator.compose(this.csmOp)
+      let operator = csm === null ? this.acquisitionOp : this.fourierOp
       if (csm) operator = operator.compose(csm.asOperator())
       if (this.dcfOp !== null) operator = this.dcfOp.compose(operator)
       return operator.adjoint(kdata.data)

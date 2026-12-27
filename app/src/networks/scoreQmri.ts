@@ -5,10 +5,6 @@ import { network } from "./network";
 /** Height and width of the input of the network are multiples of this. */
 const STRIDE = 16;
 
-/** Positions of the `size` elements from `start` of a dimension of `n` that is continued by reflection without repeating its edge, or by its edge. */
-const continued = (n: number, start: number, size: number, reflect: boolean) =>
-  Int32Array.from({ length: size }, (_, k) => (reflect ? Math.abs(n - 1 - Math.abs(n - 1 - (k + start))) : Math.min(Math.max(k + start, 0), n - 1)));
-
 export const scoreQmri = network({
   id: "score-qmri",
   name: "score-qmri",
@@ -42,12 +38,14 @@ export const scoreQmri = network({
     const head = Number(params.output_head === "sharp");
     return async (plane) => {
       const [h, w] = plane.shape.slice(2);
-      const [top, left] = [h, w].map((n) => ((STRIDE - (n % STRIDE)) % STRIDE) >> 1);
-      const reflect = Math.min(h, w) > 8;
-      const [rows, columns] = [continued(h, -top, Math.ceil(h / STRIDE) * STRIDE, reflect), continued(w, -left, Math.ceil(w / STRIDE) * STRIDE, reflect)];
-      const inputs = mr2.tidy(() => [plane.indexSelect(2, rows).indexSelect(3, columns), mr2.tensor(params.noise === "auto" ? noise : params.noise_percent / 100), mr2.tensor(kind, { dtype: "int32" })]);
+      const widths = [h, w].map((n): [number, number] => {
+        const missing = (STRIDE - (n % STRIDE)) % STRIDE;
+        return [missing >> 1, missing - (missing >> 1)];
+      });
+      const mode = Math.min(h, w) > 8 ? "reflect" : "replicate";
+      const inputs = mr2.tidy(() => [mr2.padNd(plane, widths, { mode }), mr2.tensor(params.noise === "auto" ? noise : params.noise_percent / 100), mr2.tensor(kind, { dtype: "int32" })]);
       const outputs = await model.forward(...inputs);
-      return mr2.step([inputs, outputs], () => outputs[head].narrow(2, top, h).narrow(3, left, w));
+      return mr2.step([inputs, outputs], () => outputs[head].narrow(2, widths[0][0], h).narrow(3, widths[1][0], w));
     };
   },
 });

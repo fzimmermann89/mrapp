@@ -119,12 +119,9 @@ export async function coilSensitivities(method: string, kdata: KData, { calibrat
 export const densityWeights = (kdata: KData, params: ParamsOf<typeof densityCompensation>) =>
   params.dcf === "pipe" ? DcfData.fromTrajPipe(kdata.traj, kdata.header.encodingMatrix, { nIterations: params.dcf_iterations }) : DcfData.fromTrajVoronoi(kdata.traj);
 
-/** The acquisition operator of a reconstruction, with coil combination if it has sensitivity maps. */
-export const acquisition = ({ fourierOp, csmOp }: mr2.algorithms.reconstruction.Reconstruction): mr2.operators.LinearOperator => (csmOp ? fourierOp.compose(csmOp) : fourierOp);
-
 /** Start of the regularized solvers: a few CG steps, the weight relative to the noise of the image and the spatial dimensions. */
 export async function initialImage(kdata: KData, params: ParamsOf<typeof common> & ParamsOf<ReturnType<typeof regularized>>, context: Context) {
-  const op = acquisition(await mr2.algorithms.reconstruction.DirectReconstruction.create({ kdata, csm: await coilSensitivities(params.csm_algorithm, kdata, context) }));
+  const { acquisitionOp: op } = await mr2.algorithms.reconstruction.DirectReconstruction.create({ kdata, csm: await coilSensitivities(params.csm_algorithm, kdata, context) });
   const rhs = op.adjoint(kdata.data);
   // the library takes an absolute tolerance: scale it to the initial residual
   const tolerance = params.cg_tolerance * (await rhs.norm().item());
@@ -137,7 +134,6 @@ export async function initialImage(kdata: KData, params: ParamsOf<typeof common>
  * The image of a few CG steps, which networks take their reference intensity from: the adjoint of undersampled data
  * that have no density compensation is darker than the image.
  */
-export function startImage(recon: mr2.algorithms.reconstruction.Reconstruction, kdata: KData): Promise<mr2.Tensor> {
-  const op = acquisition(recon);
+export function startImage({ acquisitionOp: op }: mr2.algorithms.reconstruction.Reconstruction, kdata: KData): Promise<mr2.Tensor> {
   return mr2.algorithms.cg(op.gram, op.adjoint(kdata.data), { maxIterations: 5 });
 }

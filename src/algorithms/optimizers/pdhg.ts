@@ -1,10 +1,12 @@
 import type { ProximableFunctional } from '../../operators/Functional.ts'
 import { ZeroFunctional } from '../../operators/functionals/ZeroFunctional.ts'
-import { IdentityOp, LinearOperator } from '../../operators/LinearOperator.ts'
+import { IdentityOp } from '../../operators/LinearOperator.ts'
+import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
 import { Generator, Tensor, step, tidy, tidyAsync, vdot, zeros } from '../../tensor/index.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
+import { operatorMatrix, separableSum } from './parameters.ts'
 
 /** Status that {@link pdhg} passes to its callback. */
 export interface PDHGStatus extends OptimizerStatus {
@@ -47,12 +49,8 @@ export interface PDHGOptions {
 
 type Functional = ProximableFunctionalSeparableSum | ProximableFunctional | null
 
-/** `f` as a separable sum; `null` becomes `length` zero functionals. */
-function separableSum(f: Functional, length: number): ProximableFunctionalSeparableSum {
-  if (f === null) return new ProximableFunctionalSeparableSum(...Array.from({ length }, () => new ZeroFunctional()))
-  if (f instanceof ProximableFunctionalSeparableSum) return f
-  return new ProximableFunctionalSeparableSum(f)
-}
+/** `length` zero functionals. */
+const zeroSum = (length: number): ProximableFunctionalSeparableSum => new ProximableFunctionalSeparableSum(...Array.from({ length }, () => new ZeroFunctional()))
 
 /** The step that fulfils `step * other = 0.95 / norm^2`, or `0.95 / norm` if neither step is given. */
 function stepsizeFor(norm: number, other?: number | Tensor): number | Tensor {
@@ -112,24 +110,20 @@ export async function pdhg(
     console.warn('Both f and g are null. The objective is constant. Returning the initial values as a possible solution')
     return initialValues
   }
-  let operatorMatrix: LinearOperatorMatrix
   if (operator === null) {
     // a missing functional is zero for every initial value
     const count = (h: Functional): number => (h instanceof ProximableFunctionalSeparableSum ? h.length : h === null ? initialValues.length : 1)
     const [nRows, nColumns] = [count(f), count(g)]
     if (nRows !== nColumns) throw new Error('If operator is null, the number of elements in f and g should be the same')
-    operatorMatrix = LinearOperatorMatrix.fromDiagonal(...Array.from({ length: nRows }, () => new IdentityOp()))
-  } else if (operator instanceof LinearOperator) {
-    operatorMatrix = LinearOperatorMatrix.fromDiagonal(operator)
-  } else {
-    operatorMatrix = operator
+    operator = LinearOperatorMatrix.fromDiagonal(...Array.from({ length: nRows }, () => new IdentityOp()))
   }
-  const [nRows, nColumns] = operatorMatrix.shape
+  const matrix = operatorMatrix(operator)
+  const [nRows, nColumns] = matrix.shape
   if (initialValues.length !== nColumns) throw new Error('initialValues length must match number of columns')
   if (initialRelaxed && initialRelaxed.length !== nColumns) throw new Error('initialRelaxed length must match number of columns')
   if (initialDuals && initialDuals.length !== nRows) throw new Error('initialDuals length must match number of rows')
-  const fSum = separableSum(f, nRows)
-  const gSum = separableSum(g, nColumns)
+  const fSum = f === null ? zeroSum(nRows) : separableSum(f)
+  const gSum = g === null ? zeroSum(nColumns) : separableSum(g)
   if (fSum.length !== nRows) throw new Error('Number of rows in operator does not match number of functionals in f')
   if (gSum.length !== nColumns) throw new Error('Number of columns in operator does not match number of functionals in g')
 
@@ -137,24 +131,24 @@ export async function pdhg(
   if (primalStepsize === undefined || dualStepsize === undefined) {
     const norm = await tidyAsync(async (own) => {
       const rng = new Generator()
-      const norms = own(await operatorMatrix.operatorNorm(own(() => initialValues.map((v) => rng.randn(v.shape, v.dtype)))))
+      const norms = own(await matrix.operatorNorm(own(() => initialValues.map((v) => rng.randn(v.shape, v.dtype)))))
       return own(() => norms.max()).item()
     })
     ;[primalStepsize, dualStepsize] = [primalStepsize ?? stepsizeFor(norm, dualStepsize), dualStepsize ?? stepsizeFor(norm, primalStepsize)]
   }
   const [tau, sigma] = [primalStepsize, dualStepsize]
-  const adjoint = operatorMatrix.H
-  const objective = (...x: Tensor[]): Tensor => fSum.forward(...operatorMatrix.forward(...x)).add(gSum.forward(...x))
+  const adjoint = matrix.H
+  const objective = (...x: Tensor[]): Tensor => fSum.forward(...matrix.forward(...x)).add(gSum.forward(...x))
 
   type State = { primals: Tensor[]; relaxed: Tensor[]; duals: Tensor[]; converged?: Tensor }
   let state: State = {
     primals: initialValues.map((x) => x.detach()),
     relaxed: (initialRelaxed ?? initialValues).map((x) => x.detach()),
-    duals: initialDuals?.map((x) => x.detach()) ?? tidy(() => operatorMatrix.forward(...initialValues).map((y) => zeros(y.shape, y.dtype))),
+    duals: initialDuals?.map((x) => x.detach()) ?? tidy(() => matrix.forward(...initialValues).map((y) => zeros(y.shape, y.dtype))),
   }
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     state = step(state, ({ primals: old, relaxed, duals }) => {
-      const ascent = operatorMatrix.forward(...relaxed).map((y, k) => duals[k].add(y.mul(sigma)))
+      const ascent = matrix.forward(...relaxed).map((y, k) => duals[k].add(y.mul(sigma)))
       duals = fSum.proxConvexConj(ascent, sigma)
       const descent = adjoint.forward(...duals).map((y, k) => old[k].sub(y.mul(tau)))
       const primals = gSum.prox(descent, tau)

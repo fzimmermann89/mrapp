@@ -7,6 +7,7 @@ import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunc
 import { Tensor, isComplex, item, step, tidy, vdot, zeros } from '../../tensor/index.ts'
 import { cg } from './cg.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
+import { operatorMatrix, separableSum } from './parameters.ts'
 
 /**
  * Replacement of the proximal step of {@link admmL2}, e.g. a denoiser.
@@ -105,10 +106,6 @@ type Functional = ProximableFunctionalSeparableSum | ProximableFunctional
 
 /** Squared L2 norm of a list of tensors. */
 const normSquared = (values: Tensor[]): Tensor => vdot(values, values).real()
-/** `f` as a separable sum. */
-const separableSum = (f: Functional): ProximableFunctionalSeparableSum => (f instanceof ProximableFunctionalSeparableSum ? f : new ProximableFunctionalSeparableSum(f))
-/** `op` as an operator matrix; a single operator becomes a 1 x 1 matrix. */
-const matrix = (op: LinearOperator | LinearOperatorMatrix): LinearOperatorMatrix => (op instanceof LinearOperator ? LinearOperatorMatrix.fromDiagonal(op) : op)
 
 /** `value` as a list of `length` detached tensors; throws with `name` in the message if the count differs. */
 function toTuple(length: number, value: Output, name: string): Tensor[] {
@@ -171,15 +168,15 @@ export async function admmLinear<T extends Output>(
   if (!(await isPositive(mu))) throw new Error('mu must be real and positive')
   const [fSum, gSum] = [separableSum(f), separableSum(g)]
   if (operator === null && fSum.length !== gSum.length) throw new Error('If operator is null, f and g must have the same number of components')
-  const operatorMatrix = operator === null ? LinearOperatorMatrix.fromDiagonal(...fSum.functionals.map(() => new IdentityOp())) : matrix(operator)
-  const [nRows, nColumns] = operatorMatrix.shape
+  const matrix = operator === null ? LinearOperatorMatrix.fromDiagonal(...fSum.functionals.map(() => new IdentityOp())) : operatorMatrix(operator)
+  const [nRows, nColumns] = matrix.shape
   if (gSum.length !== nRows) throw new Error('Number of rows in operator does not match number of functionals in g')
   if (fSum.length !== nColumns) throw new Error('Number of columns in operator does not match number of functionals in f')
-  const adjoint = operatorMatrix.H
-  const objective = (...x: Tensor[]): Tensor => fSum.forward(...x).add(gSum.forward(...operatorMatrix.forward(...x)))
+  const adjoint = matrix.H
+  const objective = (...x: Tensor[]): Tensor => fSum.forward(...x).add(gSum.forward(...matrix.forward(...x)))
 
   const x = toTuple(nColumns, initialValues, 'initialValues')
-  const ax = tidy(() => operatorMatrix.forward(...x))
+  const ax = tidy(() => matrix.forward(...x))
   const z = initialZ === undefined ? ax.map((y) => y.detach()) : toTuple(nRows, initialZ, 'initialZ')
   const u = initialU === undefined ? z.map((y) => zeros(y.shape, y.dtype)) : toTuple(nRows, initialU, 'initialU')
   type State = { x: Tensor[]; ax: Tensor[]; z: Tensor[]; u: Tensor[]; converged?: Tensor }
@@ -191,7 +188,7 @@ export async function admmLinear<T extends Output>(
         old.map((xi, k) => xi.sub(gradientStep[k].mul(mu))),
         mu,
       )
-      ax = operatorMatrix.forward(...x)
+      ax = matrix.forward(...x)
       z = gSum.prox(
         ax.map((y, k) => y.add(u[k])),
         tau,
@@ -266,7 +263,7 @@ export async function admmL2<T extends Output>(
   if (tau instanceof Tensor && tau.size === 1) tau = step(tau, (t) => t.reshape([]))
   const invTau = tau instanceof Tensor ? tau.reciprocal() : 1 / tau
 
-  const [opMatrix, aMatrix] = [matrix(op), matrix(a)]
+  const [opMatrix, aMatrix] = [operatorMatrix(op), operatorMatrix(a)]
   const [nDataRows, nX] = opMatrix.shape
   const [nRegRows, nXA] = aMatrix.shape
   if (nX !== nXA) throw new Error('op and a must have matching number of columns')

@@ -1,6 +1,6 @@
 /** Sampling of images at grid positions with interpolation, its adjoint and its derivatives. */
 import { defineKernels, kernelHead, product, run } from '../backend/device.ts'
-import { Tensor, cast, contiguous, isComplex, record, sizeOf, tensor, tidy, wgslType } from '../tensor/index.ts'
+import { Tensor, bucketOrder, cast, contiguous, isComplex, record, sizeOf, tensor, tidy, wgslType } from '../tensor/index.ts'
 import type { DType, Shape } from '../tensor/index.ts'
 
 /**
@@ -414,13 +414,8 @@ export async function tableKernel(grid: Tensor, inputShape: Shape, spec: GridSam
   binned.dispose()
   const samples = sizeOf(grid.shape.slice(1, -1))
   const count = grid.shape[0] * shape.reduce((a, n) => a * (n + 2 * margin(spec.mode)), 1)
-  const start = new Int32Array(count + 1)
-  for (const b of bins) start[b + 1]++
-  for (let b = 0; b < count; b++) start[b + 1] += start[b]
-  const next = start.slice(0, count)
-  const order = new Int32Array(Math.max(1, bins.length))
-  bins.forEach((b, j) => (order[next[b]++] = j % samples))
-  return { order: tensor(order), start: tensor(start), inputShape: shape }
+  const [order, start] = bucketOrder(bins, count)
+  return { order: tensor(order.length ? order.map((j) => j % samples) : new Int32Array(1)), start: tensor(start), inputShape: shape }
 }
 
 /**

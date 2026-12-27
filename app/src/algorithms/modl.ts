@@ -37,7 +37,6 @@ export const modl = algorithm({
       csm: await coilSensitivities(params.csm_algorithm, kdata, context),
       network: (image) => image,
       regularizationWeight: [...weights],
-      initialIterations: network?.initialIterations,
       cgMaxIterations: params.cg_iterations,
       cgTolerance: params.cg_tolerance,
     });
@@ -46,7 +45,7 @@ export const modl = algorithm({
     const scale = network
       ? Math.max(await mr2.item(() => (recon.csmOp?.forward(start) ?? start).abs().square().mean().sqrt()), (await noiseLevel(start)) / network.maximumNoise)
       : await imageScale(start);
-    start.dispose();
+    if (network) recon.initialValue = start;
     const apply = onImages(network ? network.build(model, settings) : plain(model), scale);
     let iteration = 0;
     recon.network = [

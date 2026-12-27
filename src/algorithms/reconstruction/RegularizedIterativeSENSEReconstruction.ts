@@ -4,7 +4,6 @@ import { IdentityOp } from '../../operators/LinearOperator.ts'
 import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { Tensor, item, tensor, tidy, tidyAsync } from '../../tensor/index.ts'
 import { cg } from '../optimizers/cg.ts'
-import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
@@ -80,9 +79,8 @@ export class RegularizedIterativeSENSEReconstruction extends DirectReconstructio
       const regularized = !(await item(() => this.regularizationWeight.eq(0).all()))
       const [operator, rightHandSide, initialValue] = own(() =>
         tidy(() => {
-          if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-          let acquisitionModel = this.fourierOp
-          if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
+          kdata = this.prewhiten(kdata)
+          const acquisitionModel = this.acquisitionOp
           let operator = acquisitionModel.gram
           let rightHandSide = acquisitionModel.adjoint(kdata.data)
           if (regularized) {

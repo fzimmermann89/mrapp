@@ -1,4 +1,4 @@
-import { Tensor, broadcastTensors, linspace, meshgrid, normalizeDim, ones, stack, tensor } from '../tensor/index.ts'
+import { Tensor, broadcastTensors, contiguousStrides, linspace, meshgrid, normalizeDim, ones, stack, tensor } from '../tensor/index.ts'
 import { asFunction } from './DictionaryMatchOp.ts'
 import type { GeneratingFunction } from './DictionaryMatchOp.ts'
 import { Operator } from './Operator.ts'
@@ -64,7 +64,7 @@ export class LookupTableOp extends Operator<Tensor[]> {
     this.valueShape = lut.shape.slice(0, valueNdim)
     const gridFirst = lut.permute([...gridSizes.map((_, k) => valueNdim + k), ...this.valueShape.map((_, k) => k)])
     this.lut = gridFirst.reshape([-1, ...this.valueShape])
-    const strides = gridSizes.map((_, k) => gridSizes.slice(k + 1).reduce((a, b) => a * b, 1))
+    const strides = contiguousStrides(gridSizes)
     const corners = Array.from({ length: 2 ** nLookup }, (_, corner) =>
       strides.reduce((offset, stride, k) => offset + ((corner >> (nLookup - 1 - k)) & 1) * stride, 0),
     )

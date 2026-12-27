@@ -1,5 +1,5 @@
 import { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { ones, padOrCrop, tensor, tidy, where } from '../../tensor/index.ts'
+import { contiguousStrides, ones, padOrCrop, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { gaussianFilter } from '../../utils/filters.ts'
 
@@ -106,7 +106,7 @@ export async function correlationRegistration(
     correlation = where(overlap.ge(overlap.max(spatialDims, true).mul(0.5)), correlation, -Infinity).reshape([batch, -1])
 
     const peak = correlation.argmax(-1, true)
-    const strides = spatialShape.map((_, d) => spatialShape.slice(d + 1).reduce((a, b) => a * b, 1))
+    const strides = contiguousStrides(spatialShape)
     const offsets = tensor(Int32Array.from([0, ...strides.flatMap((stride) => [-stride, stride])]))
     const neighbours = peak.add(offsets).clamp(0, correlation.shape[1] - 1)
     return [peak.squeeze(-1), correlation.takeAlongDim(neighbours, -1)]

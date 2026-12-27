@@ -2,6 +2,7 @@
 import { defineKernels, kernelHead, product, run } from '../backend/device.ts'
 import { isComplex, isFloating, promote, wgslType } from './dtype.ts'
 import type { DType } from './dtype.ts'
+import { bucketOrder } from './gather.ts'
 import { META_INPUTS, PRELUDE, stridedMeta, stridedPositions } from './map.ts'
 import { MAX_RANK, Tensor, keepCreated, record, tensor, tidy } from './tensor.ts'
 import { normalizeDim } from './views.ts'
@@ -71,17 +72,13 @@ export class SparseMatrix {
   constructor(rows: Indices, columns: Indices, values: Float32Array | readonly number[], shape: readonly [number, number], dtype: 'float32' | 'complex64' = 'float32') {
     const width = isComplex(dtype) ? 2 : 1
     if (rows.length !== columns.length || values.length !== width * rows.length) throw new Error('rows, columns and values must have the same number of entries')
-    const start = new Int32Array(shape[0] + 1)
-    for (const r of rows) start[r + 1]++
-    for (let r = 0; r < shape[0]; r++) start[r + 1] += start[r]
-    const next = start.slice(0, shape[0])
+    const [order, start] = bucketOrder(rows, shape[0])
     const sorted: [Int32Array, Int32Array, Float32Array] = [new Int32Array(rows.length), new Int32Array(rows.length), new Float32Array(values.length)]
-    for (let j = 0; j < rows.length; j++) {
-      const q = next[rows[j]]++
+    order.forEach((j, q) => {
       sorted[0][q] = rows[j]
       sorted[1][q] = columns[j]
       for (let k = 0; k < width; k++) sorted[2][width * q + k] = values[width * j + k]
-    }
+    })
     this.shape = shape
     this.dtype = dtype
     this.entries = sorted

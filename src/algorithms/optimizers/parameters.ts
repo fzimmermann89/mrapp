@@ -1,4 +1,8 @@
+import type { ProximableFunctional } from '../../operators/Functional.ts'
+import { LinearOperator } from '../../operators/LinearOperator.ts'
+import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { Operator } from '../../operators/Operator.ts'
+import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
 import { cat, isComplex, sizeOf, tidy } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 
@@ -9,6 +13,13 @@ import type { Tensor } from '../../tensor/index.ts'
  * returns a tensor with a single element.
  */
 export type Objective = Operator<Tensor[]> | ((...parameters: Tensor[]) => Tensor)
+
+/** `f` as a separable sum; a single functional becomes a sum of one. */
+export const separableSum = (f: ProximableFunctionalSeparableSum | ProximableFunctional): ProximableFunctionalSeparableSum =>
+  f instanceof ProximableFunctionalSeparableSum ? f : new ProximableFunctionalSeparableSum(f)
+
+/** `op` as an operator matrix; a single operator becomes a 1 x 1 matrix. */
+export const operatorMatrix = (op: LinearOperator | LinearOperatorMatrix): LinearOperatorMatrix => (op instanceof LinearOperator ? LinearOperatorMatrix.fromDiagonal(op) : op)
 
 /**
  * Evaluate an objective.

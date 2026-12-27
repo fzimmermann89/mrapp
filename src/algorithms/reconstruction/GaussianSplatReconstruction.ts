@@ -11,7 +11,6 @@ import type { Tensor } from '../../tensor/index.ts'
 import { gaussianFilter } from '../../utils/filters.ts'
 import { adam } from '../optimizers/adam.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
-import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import { csmWalsh } from './Reconstruction.ts'
@@ -205,10 +204,9 @@ export class GaussianSplatReconstruction extends DirectReconstruction<GaussianSp
   private fitWith(kdata: KData, render: GaussianOp): Promise<Parameters> {
     return tidyAsync(async (own) => {
       const model = own((): GaussianOp => {
-        if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
+        kdata = this.prewhiten(kdata)
         if (this.analytic) return new GaussianSplatKSpaceOp(kdata.header.encodingMatrix, kdata.traj)
-        const acquisition = this.csmOp === null ? this.fourierOp : this.fourierOp.compose(this.csmOp)
-        return acquisition.compose(render)
+        return this.acquisitionOp.compose(render)
       })
       const initial = own(await this.directReconstruction(kdata, { noise: false })).data
       const [rss, scale] = own(() => {

@@ -39,79 +39,6 @@ export interface ElementaryFunctionalOptions {
   keepdim?: boolean
 }
 
-/** Parameters shared by the elementary functionals, after their defaults are filled in. */
-interface Elementary {
-  /** Weight that multiplies `x - target`. */
-  weight: Tensor
-  /** Target element. */
-  target: Tensor
-  /** Dimensions over which the functional is reduced; `undefined` means all. */
-  dims?: number[]
-  /** Whether the functional is the mean instead of the sum over `dims`. */
-  divideByN: boolean
-  /** Whether the reduced dimensions are kept with size one. */
-  keepdim: boolean
-}
-
-/** The parameters of an elementary functional with their defaults filled in. */
-const elementary = (options: ElementaryFunctionalOptions): Elementary => ({
-  weight: tensor(options.weight ?? 1),
-  target: tensor(options.target ?? 0),
-  dims: options.dims === undefined ? undefined : [options.dims].flat(),
-  divideByN: options.divideByN ?? false,
-  keepdim: options.keepdim ?? false,
-})
-
-/** Sum or, with `divideByN`, mean of `value` over the dimensions of the functional `f`. */
-function reduce(f: Elementary, value: Tensor): Tensor {
-  if (f.divideByN) return value.mean(f.dims, f.keepdim)
-  return value.sum(f.dims, f.keepdim)
-}
-
-/**
- * With `divideByN`, `x` divided by the number of elements of `shape` (by default of `x`) along the dimensions of `f`.
- */
-function divideByCount(f: Elementary, x: Tensor, shape: Shape = x.shape): Tensor {
-  if (!f.divideByN) return x
-  return x.div(sizeOf(f.dims?.map((d) => shape.at(d)!) ?? shape))
-}
-
-/**
- * Base class of elementary functionals.
- *
- * An elementary functional can be written as `f(x) = phi(weight * (x - target))` for some functional `phi` and returns
- * a real value. It does not need another functional for its construction. `forward` returns one tensor: a scalar, or
- * one value per batch if `dims` is set.
- */
-export abstract class ElementaryFunctional extends Operator<[Tensor]> implements Elementary {
-  /** Weight that multiplies `x - target`. */
-  weight: Tensor
-  /** Target element, often the data. */
-  target: Tensor
-  /** Dimensions over which the functional is reduced; `undefined` means all. */
-  readonly dims?: number[]
-  /** Whether the functional is the mean instead of the sum over `dims`. */
-  readonly divideByN: boolean
-  /** Whether the reduced dimensions are kept with size one. */
-  readonly keepdim: boolean
-
-  /** @param options - Target, weight and the reduction of the functional. */
-  constructor(options: ElementaryFunctionalOptions = {}) {
-    super()
-    ;({ weight: this.weight, target: this.target, dims: this.dims, divideByN: this.divideByN, keepdim: this.keepdim } = elementary(options))
-  }
-
-  /** Sum or, with `divideByN`, mean of `value` over `dims`, keeping the dimensions with `keepdim`. */
-  protected reduce(value: Tensor): Tensor {
-    return reduce(this, value)
-  }
-
-  /** With `divideByN`, divide `x` by the number of elements of `shape` (by default of `x`) along `dims`. */
-  protected divideByCount(x: Tensor, shape?: Shape): Tensor {
-    return divideByCount(this, x, shape)
-  }
-}
-
 /**
  * Base class of functionals with a proximal mapping.
  *
@@ -183,7 +110,7 @@ export abstract class ProximableFunctional extends Operator<[Tensor]> {
  * An elementary functional can be written as `f(x) = phi(weight * (x - target))` and returns a real value. It does not
  * need another functional for its construction. Subclasses implement `forward` and `prox`.
  */
-export abstract class ElementaryProximableFunctional extends ProximableFunctional implements Elementary {
+export abstract class ElementaryProximableFunctional extends ProximableFunctional {
   /** Weight that multiplies `x - target`. */
   weight: Tensor
   /** Target element, often the data. */
@@ -198,17 +125,21 @@ export abstract class ElementaryProximableFunctional extends ProximableFunctiona
   /** @param options - Target, weight and the reduction of the functional. */
   constructor(options: ElementaryFunctionalOptions = {}) {
     super()
-    ;({ weight: this.weight, target: this.target, dims: this.dims, divideByN: this.divideByN, keepdim: this.keepdim } = elementary(options))
+    this.weight = tensor(options.weight ?? 1)
+    this.target = tensor(options.target ?? 0)
+    this.dims = options.dims === undefined ? undefined : [options.dims].flat()
+    this.divideByN = options.divideByN ?? false
+    this.keepdim = options.keepdim ?? false
   }
 
   /** Sum or, with `divideByN`, mean of `value` over `dims`, keeping the dimensions with `keepdim`. */
   protected reduce(value: Tensor): Tensor {
-    return reduce(this, value)
+    return this.divideByN ? value.mean(this.dims, this.keepdim) : value.sum(this.dims, this.keepdim)
   }
 
   /** With `divideByN`, divide `x` by the number of elements of `shape` (by default of `x`) along `dims`. */
-  protected divideByCount(x: Tensor, shape?: Shape): Tensor {
-    return divideByCount(this, x, shape)
+  protected divideByCount(x: Tensor, shape: Shape = x.shape): Tensor {
+    return this.divideByN ? x.div(sizeOf(this.dims?.map((d) => shape.at(d)!) ?? shape)) : x
   }
 }
 

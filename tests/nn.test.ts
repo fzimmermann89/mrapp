@@ -60,10 +60,9 @@ test('denoising, plug-and-play and unrolled reconstruction with an ONNX network'
   const unshared = await ModlReconstruction.create({ fourierOp: modl.fourierOp, csm: modl.csmOp, dcf: modl.dcfOp!, network: [denoiser, denoiser, denoiser], regularizationWeight: [0.5, 0.5, 0.5] })
   assert.equal(unshared.nIterations, 3)
   await assertRelative((await unshared.forward(kdata)).data, ref.modl, 2e-3)
-  // the starting image of a few CG iterations
-  const started = await ModlReconstruction.create({ fourierOp: modl.fourierOp, csm: modl.csmOp, network: denoiser, regularizationWeight: 0.5, nIterations: 0, initialIterations: 5 })
-  const acquisition = modl.fourierOp.compose(modl.csmOp!)
-  await assertRelative((await started.forward(kdata)).data, await m.algorithms.cg(acquisition.gram, acquisition.adjoint(kdata.data), { maxIterations: 5 }), 1e-5)
+  // a given starting image
+  const started = await ModlReconstruction.create({ fourierOp: modl.fourierOp, csm: modl.csmOp, network: denoiser, regularizationWeight: 0.5, nIterations: 0, initialValue: ref.image })
+  await assertRelative((await started.forward(kdata)).data, ref.image, 1e-7)
   // explicit sensitivity maps are prewhitened with the noise, as the data are
   const coils = kdata.data.shape[1]
   const noise = new m.data.KNoise(m.eye(coils).add(0.5).cast('complex64').reshape([1, coils, 1, 1, coils]))

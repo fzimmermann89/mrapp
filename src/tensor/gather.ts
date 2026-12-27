@@ -97,6 +97,24 @@ const recentSegments = perDevice(() => new Map<string, { indices: Int32Array; se
 /** Number of entries of `recentSegments`. */
 const MAX_RECENT = 16
 
+/**
+ * Stable counting sort.
+ *
+ * @param buckets - Bucket of each element.
+ * @param count - Number of buckets.
+ * @returns The indices of the elements ordered by bucket, and where each bucket starts in that order, with the number
+ *   of elements as last entry.
+ */
+export function bucketOrder(buckets: ArrayLike<number>, count: number): [order: Int32Array<ArrayBuffer>, start: Int32Array<ArrayBuffer>] {
+  const start = new Int32Array(count + 1)
+  for (let i = 0; i < buckets.length; i++) start[buckets[i] + 1]++
+  for (let b = 0; b < count; b++) start[b + 1] += start[b]
+  const next = start.slice(0, count)
+  const order = new Int32Array(buckets.length)
+  for (let i = 0; i < buckets.length; i++) order[next[buckets[i]]++] = i
+  return [order, start]
+}
+
 /** Positions of the source elements ordered by target index, and where each target starts in that order. */
 function segment(indices: Int32Array, size: number): [order: Tensor, start: Tensor] {
   let bySize = segments().get(indices)
@@ -109,14 +127,11 @@ function segment(indices: Int32Array, size: number): [order: Tensor, start: Tens
   if (same?.indices.every((i, j) => i === indices[j])) {
     cached = same.segment
   } else {
-    const target = indices.map((i) => (i < 0 ? i + size : i))
-    const start = new Int32Array(size + 1)
-    for (const t of target) start[t + 1]++
-    for (let t = 0; t < size; t++) start[t + 1] += start[t]
-    const next = start.slice(0, size)
-    const order = new Int32Array(Math.max(1, target.length))
-    target.forEach((t, j) => (order[next[t]++] = j))
-    cached = keep([tensor(order), tensor(start)])
+    const [order, start] = bucketOrder(
+      indices.map((i) => (i < 0 ? i + size : i)),
+      size,
+    )
+    cached = keep([tensor(order.length ? order : new Int32Array(1)), tensor(start)])
     recent.set(key, { indices, segment: cached })
     if (recent.size > MAX_RECENT) recent.delete(recent.keys().next().value!)
   }

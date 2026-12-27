@@ -9,7 +9,6 @@
   --color-brand: #2563eb;
   --color-brand-light: #3b82f6;
   --color-destructive: light-dark(#b91c1c, #f87171);
-  --color-destructive-foreground: light-dark(white, #18181b);
 }
 
 :root {
@@ -24,8 +23,6 @@
   --color-muted-foreground: light-dark(#586170, #abb2bf);
   --color-border: light-dark(#e2e5e9, #303238);
   --color-input: light-dark(#cbd0d8, #42454c);
-  --color-secondary: var(--color-muted);
-  --color-secondary-foreground: var(--color-foreground);
   --color-popover: light-dark(#fff, #1d1f24);
   --color-popover-foreground: var(--color-foreground);
   --color-sidebar: light-dark(#f7f8fa, #15161a);
@@ -61,9 +58,7 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 2.5px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-muted-foreground); }
 
-@media (max-width: 1024px) { .desktop-only { display: none !important; } }
 @media (max-width: 640px) { .tablet-up { display: none !important; } }
-@media (min-width: 641px) { .mobile-only { display: none !important; } }
 @media (max-width: 1280px) { .sidebar-responsive { width: 20rem; } }
 .sidebar-responsive:not([popover]), .sidebar-responsive:popover-open { display: flex; }
 .sidebar-responsive[popover] {

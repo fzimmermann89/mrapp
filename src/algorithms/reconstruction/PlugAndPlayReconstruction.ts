@@ -1,39 +1,14 @@
 import { IData } from '../../data/IData.ts'
 import type { KData } from '../../data/KData.ts'
 import { IdentityOp } from '../../operators/LinearOperator.ts'
-import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { tidyAsync } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { admmL2 } from '../optimizers/admm.ts'
 import type { ADMML2Status } from '../optimizers/admm.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
-import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
-
-/**
- * What the reconstructions with a network share: the iteration starts from the adjoint reconstruction.
- */
-export abstract class NetworkReconstruction<O extends DirectReconstructionOptions> extends DirectReconstruction<O> {
-  /** The default density compensation of the iterative reconstructions is Pipe's method. */
-  override dcfMethod: DcfMethod = 'pipe'
-
-  /**
-   * What an iteration starts from.
-   *
-   * @param kdata - K-space data to reconstruct.
-   * @returns The prewhitened data, the acquisition model (Fourier operator and coil sensitivities), and the adjoint
-   *   reconstruction, density compensated if a density compensation is available.
-   */
-  protected start(kdata: KData): [data: Tensor, acquisitionModel: LinearOperator, initialValue: Tensor] {
-    if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-    let acquisitionModel = this.fourierOp
-    if (this.csmOp !== null) acquisitionModel = acquisitionModel.compose(this.csmOp)
-    const initialData = this.dcfOp === null ? kdata.data : this.dcfOp.forward(kdata.data)
-    return [kdata.data, acquisitionModel, acquisitionModel.adjoint(initialData)]
-  }
-}
 
 /**
  * Options of `PlugAndPlayReconstruction.create`.
@@ -71,7 +46,9 @@ export interface PlugAndPlayReconstructionOptions extends DirectReconstructionOp
  *
  * Instances are made with `await PlugAndPlayReconstruction.create(options)`.
  */
-export class PlugAndPlayReconstruction extends NetworkReconstruction<PlugAndPlayReconstructionOptions> {
+export class PlugAndPlayReconstruction extends DirectReconstruction<PlugAndPlayReconstructionOptions> {
+  /** The default density compensation of the iterative reconstructions is Pipe's method. */
+  override dcfMethod: DcfMethod = 'pipe'
   /** Image denoiser that keeps shape and dtype. */
   denoiser: (image: Tensor) => Tensor | Promise<Tensor>
   /** Inverse ADMM penalty. */
@@ -108,7 +85,9 @@ export class PlugAndPlayReconstruction extends NetworkReconstruction<PlugAndPlay
    */
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
-      const [data, acquisitionModel, initialValue] = own(() => this.start(kdata))
+      const { data } = own(() => this.prewhiten(kdata))
+      const acquisitionModel = this.acquisitionOp
+      const initialValue = own(() => acquisitionModel.adjoint(this.dcfOp?.forward(data) ?? data))
       const image = await admmL2((values) => Promise.all(values.map((image) => this.denoiser(image))), acquisitionModel, data, new IdentityOp(), initialValue, {
         tau: this.tau,
         maxIterations: this.maxIterations,

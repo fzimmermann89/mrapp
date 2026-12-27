@@ -542,7 +542,7 @@ export class KData extends Dataclass {
   removeReadoutOs(): this {
     const { reconMatrix, encodingMatrix } = this.header
     if (reconMatrix.x === encodingMatrix.x) return this
-    if (reconMatrix.x > encodingMatrix.x) throw new Error('Recon matrix along x should be equal or larger than encoding matrix along x.')
+    if (reconMatrix.x > encodingMatrix.x) throw new Error('Recon matrix along x should be equal to or smaller than encoding matrix along x.')
     const start = Math.floor(encodingMatrix.x / 2) - Math.floor(reconMatrix.x / 2)
     const cropReadout = (x: Tensor): Tensor => x.index('...', [start, start + reconMatrix.x])
     const fourierK0Op = new FastFourierOp({ dims: [-1] })

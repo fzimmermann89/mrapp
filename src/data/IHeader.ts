@@ -1,4 +1,4 @@
-import { Tensor, reduceRepeat, tidy, zeros } from '../tensor/index.ts'
+import { Tensor, reduceRepeat, sizeOf, tidy, zeros } from '../tensor/index.ts'
 import { PhysiologyTimestamps } from './AcqInfo.ts'
 import type { AcqIdx } from './AcqInfo.ts'
 import { Dataclass, registerMr2 } from './Dataclass.ts'
@@ -12,8 +12,6 @@ const SHAPE = [1, 1, 1, 1, 1]
 const intFactory = (): Tensor => zeros(SHAPE, 'int32')
 /** A position at the origin. */
 const positionFactory = (): SpatialDimension<Tensor> => new SpatialDimension(zeros(SHAPE), zeros(SHAPE), zeros(SHAPE))
-/** Number of elements of a shape. */
-const numel = (shape: readonly number[]): number => shape.reduce((a, b) => a * b, 1)
 
 /**
  * Replace dimensions along which the values repeat by singletons, for a value of an image header. Reads values
@@ -27,7 +25,7 @@ export async function tryReduceRepeat<T extends Tensor | Rotation | SpatialDimen
   if (Array.isArray(value)) return [...value] as T
   if (value instanceof Tensor) {
     const reduced = await reduceRepeat(value, 1e-6)
-    if (numel(reduced.shape.slice(-4)) === 1) return reduced as T
+    if (sizeOf(reduced.shape.slice(-4)) === 1) return reduced as T
   } else if (value instanceof Rotation) {
     const matrix = tidy(() => value.asMatrix())
     const reduced = await reduceRepeat(
@@ -38,10 +36,10 @@ export async function tryReduceRepeat<T extends Tensor | Rotation | SpatialDimen
     const rotation = tidy(() => Rotation.fromMatrix(reduced))
     matrix.dispose()
     reduced.dispose()
-    if (numel(reduced.shape.slice(-5, -2)) === 1) return rotation as T
+    if (sizeOf(reduced.shape.slice(-5, -2)) === 1) return rotation as T
   } else {
     const reduced = await value.reduceRepeats(1e-6)
-    if (numel(reduced.shape.slice(-4)) === 1) return reduced as T
+    if (sizeOf(reduced.shape.slice(-4)) === 1) return reduced as T
   }
   throw new Error('Dimension mismatch. A value of the header, such as the slice orientation or position, differs between the readouts of one image.')
 }
@@ -60,7 +58,7 @@ export type ImageIdxName = (typeof IDX)[number]
  * References:
  * - [1] MRD Image Specification https://ismrmrd.readthedocs.io/en/latest/mrd_image_data.html
  */
-export class ImageIdx extends Dataclass implements Record<ImageIdxName, Tensor> {
+export class ImageIdx extends Dataclass {
   /** Signal average. */
   average!: Tensor
   /** Slice number (multi-slice 2D). */
@@ -73,22 +71,6 @@ export class ImageIdx extends Dataclass implements Record<ImageIdxName, Tensor> 
   repetition!: Tensor
   /** Sets of different preparation, e.g. flow encoding, diffusion weighting. */
   set!: Tensor
-  /** User index 0. */
-  user0!: Tensor
-  /** User index 1. */
-  user1!: Tensor
-  /** User index 2. */
-  user2!: Tensor
-  /** User index 3. */
-  user3!: Tensor
-  /** User index 4. */
-  user4!: Tensor
-  /** User index 5. */
-  user5!: Tensor
-  /** User index 6. */
-  user6!: Tensor
-  /** User index 7. */
-  user7!: Tensor
 
   /**
    * @param fields - Counters by name. Counters that are not given are zero.
@@ -112,6 +94,9 @@ export class ImageIdx extends Dataclass implements Record<ImageIdxName, Tensor> 
     return new ImageIdx(Object.fromEntries(reduced))
   }
 }
+
+/** The user indices `user0` to `user7`. */
+export interface ImageIdx extends Record<ImageIdxName, Tensor> {}
 
 /** The fields of an `IHeader`, as taken by its constructor. Only the resolution is required. */
 export interface IHeaderFields {

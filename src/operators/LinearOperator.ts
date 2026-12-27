@@ -261,6 +261,19 @@ export abstract class LinearOperator extends Operator<[Tensor]> {
   }
 }
 
+/** Base class of operators that are their own adjoint, e.g. Gram operators. Subclasses implement `forward`. */
+export abstract class SelfAdjointOperator extends LinearOperator {
+  /** Apply the operator, which is self-adjoint. */
+  adjoint(y: Tensor): Tensor {
+    return this.forward(y)
+  }
+
+  /** The adjoint, which is the operator itself. */
+  override get H(): this {
+    return this
+  }
+}
+
 /**
  * Composition `x -> operator1(operator2(x))` of two linear operators.
  *

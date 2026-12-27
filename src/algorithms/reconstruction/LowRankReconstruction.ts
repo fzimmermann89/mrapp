@@ -11,7 +11,6 @@ import type { Shape } from '../../tensor/index.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 import type { PDHGStatus } from '../optimizers/pdhg.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
-import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
@@ -138,9 +137,8 @@ export class LowRankReconstruction extends DirectReconstruction<LowRankReconstru
   override forward(kdata: KData): Promise<IData> {
     return tidyAsync(async (own) => {
       const { initial, functional, operator } = own(() => {
-        if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-        let acquisition = this.fourierOp
-        if (this.csmOp !== null) acquisition = acquisition.compose(this.csmOp)
+        kdata = this.prewhiten(kdata)
+        const acquisition = this.acquisitionOp
         const initial = this.iterativeInitialValue(acquisition, kdata.data)
         const fidelity = new L2NormSquared({ target: kdata.data }).rmul(0.5)
         const penalty = new NuclearNorm({ weight: this.regularizationWeight })

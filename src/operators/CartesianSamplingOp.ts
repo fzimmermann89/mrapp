@@ -3,7 +3,7 @@ import type { KTrajectory } from '../data/KTrajectory.ts'
 import { SpatialDimension } from '../data/SpatialDimension.ts'
 import { arange, full, ones, reduceRepeat, sizeOf, tensor, tidy, tidyAsync, where } from '../tensor/index.ts'
 import type { Shape, Tensor } from '../tensor/index.ts'
-import { LinearOperator } from './LinearOperator.ts'
+import { LinearOperator, SelfAdjointOperator } from './LinearOperator.ts'
 
 /**
  * The coordinates of a k-space trajectory, for operators that do not need its type.
@@ -177,7 +177,7 @@ export class CartesianSamplingOp extends LinearOperator {
  * The composition `CartesianSamplingOp.H @ CartesianSamplingOp`, which weights the points of a sorted Cartesian k-space
  * by their sampling counts and so sets all points that were not sampled to zero.
  */
-export class CartesianMaskingOp extends LinearOperator {
+export class CartesianMaskingOp extends SelfAdjointOperator {
   /** Sampling counts that broadcast with `(*other, coils, k2_enc, k1_enc, k0_enc)`, or `null` for no masking. */
   readonly mask: Tensor | null
 
@@ -220,20 +220,5 @@ export class CartesianMaskingOp extends LinearOperator {
   forward(x: Tensor): Tensor {
     if (this.mask === null) return x
     return x.mul(this.mask)
-  }
-
-  /**
-   * Apply the mask. The operator is self-adjoint, as the mask is real.
-   *
-   * @param y - Sorted k-space data.
-   * @returns `y` multiplied with the sampling counts.
-   */
-  adjoint(y: Tensor): Tensor {
-    return this.forward(y)
-  }
-
-  /** The adjoint, which is the operator itself. */
-  override get H(): this {
-    return this
   }
 }

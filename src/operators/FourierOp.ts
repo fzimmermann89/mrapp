@@ -5,7 +5,7 @@ import { keepCreated } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
 import { CartesianSamplingOp } from './CartesianSamplingOp.ts'
 import { FastFourierOp } from './FastFourierOp.ts'
-import { LinearOperator } from './LinearOperator.ts'
+import { LinearOperator, SelfAdjointOperator } from './LinearOperator.ts'
 import { NonUniformFastFourierOp } from './NonUniformFastFourierOp.ts'
 import type { Direction } from './NonUniformFastFourierOp.ts'
 
@@ -166,7 +166,7 @@ export class FourierOp extends LinearOperator {
  * Uses a convolution, implemented as a multiplication in Fourier space, for the non-uniform transforms and a
  * multiplication with the sampling counts in Fourier space for the Cartesian part. Use `FourierOp.gram` to create it.
  */
-export class FourierGramOp extends LinearOperator {
+export class FourierGramOp extends SelfAdjointOperator {
   /** Gram operator of the Cartesian part: transform, masking and inverse transform. `null` if there is none. */
   readonly fastFourierGram: LinearOperator | null = null
   /** Gram operator of the non-uniform transform, or `null` if there is none. */
@@ -201,20 +201,5 @@ export class FourierGramOp extends LinearOperator {
     if (this.nufftGram) y = this.nufftGram.forward(y)
     if (this.fastFourierGram) y = this.fastFourierGram.forward(y)
     return y
-  }
-
-  /**
-   * Apply the Gram operator, which is self-adjoint.
-   *
-   * @param x - Coil images with shape `(*other, coils, z, y, x)`.
-   * @returns Coil images of the same shape.
-   */
-  adjoint(x: Tensor): Tensor {
-    return this.forward(x)
-  }
-
-  /** The adjoint, which is the operator itself. */
-  override get H(): this {
-    return this
   }
 }

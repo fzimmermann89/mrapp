@@ -1,5 +1,6 @@
 /** What the viewers show: planes and intensity statistics of the result, planes and sample positions of the input. */
 import * as mr2 from "mr2";
+import { percentile } from "./preprocessing";
 import type { Display, KspacePlane, Orientation, Requests, Slice, Trajectory, WindowStats } from "./protocol";
 
 type IData = mr2.data.IData;
@@ -65,13 +66,8 @@ export async function stats(image: IData, mapping: { axis: number; labels: strin
   const values = await read(() => displayValues(image.data.expand(shape).index(...selection), -4, display));
   let finite = values.filter(Number.isFinite).sort();
   if (!finite.length) finite = new Float32Array(1);
-  const percentile = (q: number) => {
-    const position = (q / 100) * (finite.length - 1);
-    const low = Math.floor(position);
-    return finite[low] + (position - low) * (finite[Math.min(low + 1, finite.length - 1)] - finite[low]);
-  };
-  const lo = percentile(0);
-  let [p001, p01, p99, p999, hi] = [0.1, 1, 99, 99.9, 100].map(percentile);
+  const lo = finite[0];
+  let [p001, p01, p99, p999, hi] = [0.1, 1, 99, 99.9, 100].map((q) => percentile(finite, q));
   if (lo === hi) hi = lo + Math.max(1, Math.abs(lo) * 0.01);
   if (p01 === p99) [p01, p99] = [lo, hi];
   if (p001 === p999) [p001, p999] = [lo, hi];

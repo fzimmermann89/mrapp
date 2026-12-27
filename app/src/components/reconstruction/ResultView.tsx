@@ -5,7 +5,7 @@ import { call } from "@/api/client";
 import { JobsButton } from "@/components/layout/MainLayout";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { optionLabel, visibleParams } from "@/components/algorithms/registry";
 import { VolumeViewer } from "@/components/viewer/VolumeViewer";
 import { KSpaceViewer } from "@/components/viewer/KSpaceViewer";
@@ -127,28 +127,26 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
           {name}
         </h2>
         {status !== "idle" && (
-          <TooltipProvider delayDuration={200}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span tabIndex={0} className="shrink-0 max-w-[45%] truncate cursor-help hover:text-[var(--color-foreground)]">
-                  {algorithmInfo?.name}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs max-w-[min(360px,95vw)]">
-                <div className="space-y-1">
-                  <p className="text-[var(--color-muted-foreground)] text-xs">{algorithmInfo?.description}</p>
-                  <div className="space-y-0.5 pt-1 mt-1 border-t border-[var(--color-border)]">
-                    {paramRows.map((row) => (
-                      <div key={row.label} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-[var(--color-muted-foreground)]">{row.label}</span>
-                        <span className="font-mono">{row.value}</span>
-                      </div>
-                    ))}
-                  </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={0} className="shrink-0 max-w-[45%] truncate cursor-help hover:text-[var(--color-foreground)]">
+                {algorithmInfo?.name}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="text-xs max-w-[min(360px,95vw)]">
+              <div className="space-y-1">
+                <p className="text-[var(--color-muted-foreground)] text-xs">{algorithmInfo?.description}</p>
+                <div className="space-y-0.5 pt-1 mt-1 border-t border-[var(--color-border)]">
+                  {paramRows.map((row) => (
+                    <div key={row.label} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[var(--color-muted-foreground)]">{row.label}</span>
+                      <span className="font-mono">{row.value}</span>
+                    </div>
+                  ))}
                 </div>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+              </div>
+            </TooltipContent>
+          </Tooltip>
         )}
         {result && <span className="shrink-0 tabular-nums" title="Duration of the reconstruction">{result.seconds.toFixed(1)} s</span>}
       </div>

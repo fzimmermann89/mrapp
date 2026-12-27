@@ -32,8 +32,8 @@ export interface ConjugateGradientDCOptions {
  *   IEEE TMI 38(2) https://doi.org/10.1109/TMI.2018.2865356
  */
 export class ConjugateGradientDC {
-  /** Logarithm of the regularization weight, as trained by the Python module. */
-  logWeight: Tensor
+  /** Regularization weight `w`. */
+  weight: Tensor
   /** Tolerance of the residual relative to the norm of the right hand side. */
   tolerance: number
   /** Maximum number of iterations. */
@@ -49,7 +49,7 @@ export class ConjugateGradientDC {
     if (typeof regularizationWeight === 'number' && !(regularizationWeight > 0)) throw new Error('Regularization weight must be positive')
     const weight = tensor(regularizationWeight)
     if (weight.rank !== 0) throw new Error('Regularization weight must be a scalar')
-    this.logWeight = weight.log()
+    this.weight = weight
     this.tolerance = options.tolerance ?? 1e-6
     this.maxIterations = options.maxIterations ?? 100
   }
@@ -90,10 +90,8 @@ export class ConjugateGradientDC {
    */
   solve(image: Tensor, zeroFilled: Tensor, gram: LinearOperator): Promise<Tensor> {
     return tidyAsync(async (own) => {
-      const [operator, rightHandSide] = own(() => {
-        const weight = this.logWeight.exp()
-        return [gram.add(weight), zeroFilled.add(image.mul(weight))]
-      })
+      const operator = gram.add(this.weight)
+      const rightHandSide = own(() => zeroFilled.add(image.mul(this.weight)))
       // without a tolerance nothing is read back; the norm is clipped in case the right hand side is zero
       let tolerance = 0
       if (this.tolerance > 0) tolerance = this.tolerance * Math.max(await item(() => rightHandSide.norm()), 1e-6)

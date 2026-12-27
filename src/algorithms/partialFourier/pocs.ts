@@ -1,7 +1,6 @@
-import { FastFourierOp } from '../../operators/FastFourierOp.ts'
-import { normalizeDim, normalizeDims, polar, step, tidy, tidyAsync, where } from '../../tensor/index.ts'
+import { polar, step, tidy, tidyAsync, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { partialFourierCenter } from './homodyne.ts'
+import { partialFourierCenter, partialFourierSetup } from './homodyne.ts'
 
 /**
  * Complete Cartesian k-space using projection onto convex sets (POCS).
@@ -24,13 +23,8 @@ import { partialFourierCenter } from './homodyne.ts'
 export async function pocs(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number, options: { nIterations?: number } = {}): Promise<Tensor> {
   const { nIterations = 10 } = options
   if (nIterations < 0) throw new Error('nIterations must be non-negative.')
-  if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')
-  const fourierDims = normalizeDims(dims, kspace.rank)
-  const axis = normalizeDim(partialFourierDim, kspace.rank)
-  if (!fourierDims.includes(axis)) throw new Error('Fourier dimensions must be non-empty and include partialFourierDim.')
-  const fourierOp = new FastFourierOp({ dims: fourierDims })
   return tidyAsync(async (own) => {
-    const mask = own(() => acquiredMask.expand(kspace.shape))
+    const { fourierOp, axis, mask } = own(() => partialFourierSetup(kspace, acquiredMask, dims, partialFourierDim))
     const support = own(await partialFourierCenter(mask, axis))
     if (!support) return kspace
     return tidy(() => {

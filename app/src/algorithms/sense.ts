@@ -1,7 +1,7 @@
 import * as mr2 from "mr2";
 import { noiseLevel } from "@/worker/preprocessing";
 import { algorithm } from "./algorithm";
-import { acquisition, coilSensitivities, densityCompensation, densityWeights, imageFields } from "./shared";
+import { coilSensitivities, densityCompensation, densityWeights, imageFields } from "./shared";
 
 export const sense = algorithm({
   id: "sense",
@@ -27,7 +27,7 @@ export const sense = algorithm({
       nIterations: params.iterations,
     });
     const image = (await recon.directReconstruction(kdata)).data;
-    const unweighted = mr2.tidy(() => acquisition(recon).adjoint(kdata.data));
+    const unweighted = mr2.tidy(() => recon.acquisitionOp.adjoint(kdata.data));
     // density weights change the noise of the image by the inverse of what the sampling density does to that of the adjoint
     const noise = 2 * (await noiseLevel(image)) * (await noiseLevel(unweighted));
     recon.regularizationWeight = mr2.tensor((params.regularization * noise) / (await mr2.item(() => image.abs().square().mean())));

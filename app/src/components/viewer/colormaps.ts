@@ -46,19 +46,8 @@ function buildLutFromStops(stops: [number, number, number][]): Uint8Array {
   return lut;
 }
 
-function buildGrayLut(): Uint8Array {
-  const lut = new Uint8Array(256 * 4);
-  for (let i = 0; i < 256; i++) {
-    lut[i * 4 + 0] = i;
-    lut[i * 4 + 1] = i;
-    lut[i * 4 + 2] = i;
-    lut[i * 4 + 3] = 255;
-  }
-  return lut;
-}
-
 const LUTS = {
-  gray: buildGrayLut(),
+  gray: buildLutFromStops([[0, 0, 0], [255, 255, 255]]),
   viridis: buildLutFromStops(VIRIDIS_STOPS),
   magma: buildLutFromStops(MAGMA_STOPS),
   inferno: buildLutFromStops(INFERNO_STOPS),

@@ -49,9 +49,6 @@ async function denoiseImage(image: IData, params: ParamsOf<typeof denoising>, co
   return new IData(mr2.step([input, clean], () => clean.real().clamp(0).cast(image.data.dtype)), image.header);
 }
 
-/** Positions of `size` elements of a dimension of `n` that is continued by reflection without repeating its edge. */
-const reflected = (n: number, size: number) => Int32Array.from({ length: size }, (_, i) => (i < n ? i : 2 * n - 2 - i));
-
 /** Contrast-limited adaptive histogram equalization: equalize each RSS plane and apply the same gain to all coils. */
 async function clahe(data: Tensor, tileSize: number, clipLimit: number): Promise<Tensor> {
   if (clipLimit === 1) return data;
@@ -67,7 +64,7 @@ async function clahe(data: Tensor, tileSize: number, clipLimit: number): Promise
   });
   // the bin of every pixel in the histograms of all tiles, read back because the library adds at indices of the host
   const bin = await mr2.tidyAsync((own) => {
-    const padded = own(() => normalized.indexSelect(1, reflected(h, rows * tile)).indexSelect(2, reflected(w, cols * tile)));
+    const padded = own(() => mr2.padNd(normalized, [[0, rows * tile - h], [0, cols * tile - w]], { mode: "reflect" }));
     const tiles = own(() => padded.rearrange("plane (row y) (col x) -> (plane row col) (y x)", { row: rows, col: cols }));
     return own(() => tiles.mul(bins).floor().clamp(0, bins - 1).add(mr2.arange(tiles.shape[0]).mul(bins).unsqueeze(-1)).cast("int32").flatten()).data();
   });

@@ -41,12 +41,13 @@ export type AcqIdxName = (typeof IDX)[number] | `user${(typeof USER)[number]}`
  * Acquisition indices of each readout.
  *
  * The indices describe the use of each acquisition (readout); see the MRD acquisition specification [1] for more
- * information. All tensors are int32 with shape `(*other, coils=1, k2, k1, k0=1)` or broadcast to it.
+ * information. All tensors are int32 with shape `(*other, coils=1, k2, k1, k0=1)` or broadcast to it. The Siemens
+ * converter stores the k-space center line in `user5` and the center partition in `user6`.
  *
  * References:
  * - [1] MRD Acquisition Specification https://ismrmrd.readthedocs.io/en/latest/mrd_raw_data.html
  */
-export class AcqIdx extends Dataclass implements Record<AcqIdxName, Tensor> {
+export class AcqIdx extends Dataclass {
   /** First phase encoding. */
   k1!: Tensor
   /** Second phase encoding. */
@@ -65,22 +66,6 @@ export class AcqIdx extends Dataclass implements Record<AcqIdxName, Tensor> {
   set!: Tensor
   /** Counter for segmented acquisitions. */
   segment!: Tensor
-  /** User index 0. */
-  user0!: Tensor
-  /** User index 1. */
-  user1!: Tensor
-  /** User index 2. */
-  user2!: Tensor
-  /** User index 3. */
-  user3!: Tensor
-  /** User index 4. */
-  user4!: Tensor
-  /** User index 5. The Siemens converter stores the k-space center line here. */
-  user5!: Tensor
-  /** User index 6. The Siemens converter stores the k-space center partition here. */
-  user6!: Tensor
-  /** User index 7. */
-  user7!: Tensor
 
   /**
    * @param fields - Indices by name. Indices that are not given are zero.
@@ -99,6 +84,9 @@ export class AcqIdx extends Dataclass implements Record<AcqIdxName, Tensor> {
   }
 }
 
+/** The user indices `user0` to `user7`. */
+export interface AcqIdx extends Record<AcqIdxName, Tensor> {}
+
 /** Name of a value of `UserValues`. */
 export type UserValuesName = `float${(typeof USER)[number]}` | `int${(typeof USER)[number]}`
 
@@ -108,40 +96,7 @@ export type UserValuesName = `float${(typeof USER)[number]}` | `int${(typeof USE
  * Eight float32 and eight int32 values, whose meaning depends on the sequence. All tensors have shape
  * `(*other, coils=1, k2, k1, k0=1)` or broadcast to it.
  */
-export class UserValues extends Dataclass implements Record<UserValuesName, Tensor> {
-  /** User float 0. */
-  float0!: Tensor
-  /** User float 1. */
-  float1!: Tensor
-  /** User float 2. */
-  float2!: Tensor
-  /** User float 3. */
-  float3!: Tensor
-  /** User float 4. */
-  float4!: Tensor
-  /** User float 5. */
-  float5!: Tensor
-  /** User float 6. */
-  float6!: Tensor
-  /** User float 7. */
-  float7!: Tensor
-  /** User integer 0. */
-  int0!: Tensor
-  /** User integer 1. */
-  int1!: Tensor
-  /** User integer 2. */
-  int2!: Tensor
-  /** User integer 3. */
-  int3!: Tensor
-  /** User integer 4. */
-  int4!: Tensor
-  /** User integer 5. */
-  int5!: Tensor
-  /** User integer 6. */
-  int6!: Tensor
-  /** User integer 7. */
-  int7!: Tensor
-
+export class UserValues extends Dataclass {
   /**
    * @param fields - Values by name. Values that are not given are zero.
    */
@@ -151,6 +106,9 @@ export class UserValues extends Dataclass implements Record<UserValuesName, Tens
     for (const k of USER) this[`int${k}`] = fields[`int${k}`] ?? intFactory()
   }
 }
+
+/** The values `float0` to `float7` and `int0` to `int7`. */
+export interface UserValues extends Record<UserValuesName, Tensor> {}
 
 /**
  * Time stamps relative to physiological triggering, e.g. ECG, in seconds.

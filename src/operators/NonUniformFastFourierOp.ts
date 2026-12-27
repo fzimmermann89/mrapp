@@ -1,9 +1,9 @@
 import { kernelHead, run } from '../backend/device.ts'
 import { SpatialDimension } from '../data/SpatialDimension.ts'
-import { Tensor, broadcastShapes, broadcastTensors, cat, einsum, isComplex, ones, padOrCrop, polar, sizeOf, step, tensor, tidy, zeros } from '../tensor/index.ts'
+import { Tensor, broadcastShapes, broadcastTensors, bucketOrder, cat, einsum, isComplex, ones, padOrCrop, polar, sizeOf, step, tensor, tidy, zeros } from '../tensor/index.ts'
 import type { Shape } from '../tensor/index.ts'
 import type { KTrajectoryLike } from './CartesianSamplingOp.ts'
-import { LinearOperator } from './LinearOperator.ts'
+import { LinearOperator, SelfAdjointOperator } from './LinearOperator.ts'
 
 /** Requested accuracy of the interpolation, which sets the width of the kernel. */
 const TOLERANCE = 1e-6
@@ -192,7 +192,6 @@ export class Nufft {
     // positions on the grid with the zero frequency in the centre; the cell of a sample is its first grid point
     const unsorted = new Float32Array(nSeparate * nSamples * rank)
     const cell = new Int32Array(nSeparate * nSamples)
-    const start = new Int32Array(nSeparate * sizeOf(grid) + 1)
     for (let j = 0; j < cell.length; j++) {
       const separate = Math.floor(j / nSamples)
       cell[j] = separate
@@ -202,21 +201,19 @@ export class Nufft {
         unsorted[j * rank + k] = wrapped
         cell[j] = cell[j] * grid[k] + ((Math.ceil(wrapped - width / 2) + grid[k]) % grid[k])
       }
-      start[cell[j] + 1]++
     }
-    for (let c = 1; c < start.length; c++) start[c] += start[c - 1]
-    const next = start.slice()
-    const order = new Int32Array(cell.length)
+    const [order, start] = bucketOrder(cell, nSeparate * sizeOf(grid))
     const positions = new Float32Array(unsorted.length)
-    for (let j = 0; j < cell.length; j++) {
-      const q = next[cell[j]]++
-      order[q] = j % nSamples
+    order.forEach((j, q) => {
       for (let k = 0; k < rank; k++) positions[q * rank + k] = unsorted[j * rank + k]
-    }
+    })
     const weight = (n: number, k: number): Tensor => tensor(deapodization(n, grid[k], width, beta), { shape: [n, ...imSize.slice(k + 1).map(() => 1)] })
     this.buffers = {
       positions: tensor(positions),
-      order: tensor(order, { shape: [nSeparate, 1, nSamples] }),
+      order: tensor(
+        order.map((j) => j % nSamples),
+        { shape: [nSeparate, 1, nSamples] },
+      ),
       start: tensor(start),
       deapodization: tidy(() => imSize.map(weight).reduce((a, b) => a.mul(b), tensor(scale))),
     }
@@ -585,7 +582,7 @@ function padEnd(x: Tensor, dims: readonly number[], sizes: readonly number[], si
  * (Toeplitz embedding), instead of the adjoint after the forward. Use `NonUniformFastFourierOp.gram` or `toeplitz` to
  * create it.
  */
-export class NonUniformFastFourierOpGramOp extends LinearOperator {
+export class NonUniformFastFourierOpGramOp extends SelfAdjointOperator {
   /** The operator is its own backward. */
   static override adjointAsBackward = true
   /** Real kernel in Fourier space, or `null` if there is no transform. */
@@ -632,21 +629,6 @@ export class NonUniformFastFourierOpGramOp extends LinearOperator {
     const spectrum = (): Tensor => padEnd(x, this.dims, this.reconShape).fft(this.dims).mul(kernel)
     return tidy(() => padEnd(spectrum().ifft(this.dims), this.dims, this.reconShape, -1).copy())
   }
-
-  /**
-   * Apply the Gram operator, which is self-adjoint.
-   *
-   * @param x - Coil images with shape `(*other, coils, z, y, x)`.
-   * @returns Images of the same shape.
-   */
-  adjoint(x: Tensor): Tensor {
-    return this.forward(x)
-  }
-
-  /** The adjoint, which is the operator itself. */
-  override get H(): this {
-    return this
-  }
 }
 
 /**
@@ -657,7 +639,7 @@ export class NonUniformFastFourierOpGramOp extends LinearOperator {
  *
  * Restricted to the common MRF case: exactly one separate trajectory dimension, which is the time.
  */
-export class SubspaceNonUniformFastFourierOpGramOp extends LinearOperator {
+export class SubspaceNonUniformFastFourierOpGramOp extends SelfAdjointOperator {
   /** The operator is its own backward. */
   static override adjointAsBackward = true
   /** Kernel `(coefficients, coefficients, z, y, x)` in Fourier space, or `null` if there is no transform. */
@@ -747,20 +729,5 @@ export class SubspaceNonUniformFastFourierOpGramOp extends LinearOperator {
       const mixed = einsum('coeff_out coeff_in ..., coeff_in ... -> coeff_out ...', kernel.cast('complex64'), spectrum)
       return padEnd(mixed.ifft(this.dims), this.dims, this.reconShape, -1).copy().moveaxis(0, this.subspaceDim)
     })
-  }
-
-  /**
-   * Apply the compressed Toeplitz Gram operator, which is self-adjoint.
-   *
-   * @param x - Subspace coefficient images with the coefficients along `subspaceDim`.
-   * @returns Coefficient images of the same shape.
-   */
-  adjoint(x: Tensor): Tensor {
-    return this.forward(x)
-  }
-
-  /** The adjoint, which is the operator itself. */
-  override get H(): this {
-    return this
   }
 }

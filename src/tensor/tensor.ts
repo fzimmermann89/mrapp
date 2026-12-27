@@ -104,15 +104,7 @@ let gradEnabled = true
  * @param fn - Synchronous function to run.
  * @returns The result of `fn`.
  */
-export function noGrad<T>(fn: () => T): T {
-  const previous = gradEnabled
-  gradEnabled = false
-  try {
-    return fn()
-  } finally {
-    gradEnabled = previous
-  }
-}
+export const noGrad = <T>(fn: () => T): T => withGrad(false, fn)
 
 /**
  * Run `fn` with recording for differentiation switched on or off, as `torch.set_grad_enabled`. The previous state is

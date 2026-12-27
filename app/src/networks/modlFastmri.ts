@@ -10,7 +10,6 @@ export const modlFastmri = network({
   megabytes: 1.5,
   fields: [],
   weights: [0.2973, 0.3269, 0.3176, 0.3193, 0.3268, 0.3258, 0.3559, 0.5012],
-  initialIterations: 5,
   maximumNoise: 0.09,
   build: plain,
 });

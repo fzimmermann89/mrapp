@@ -37,10 +37,10 @@ export class MultiBandOp extends EinsumOp {
    *   means no shift. If a scanner states the shift relative to the field of view reduced by the in-plane acceleration,
    *   multiply its factor by that acceleration.
    * @returns The multi-band operator.
-   * @throws If `multibandFactor` is less than one or if `fovShiftFactor` is not finite or less than one.
+   * @throws If `multibandFactor` is not a positive integer or if `fovShiftFactor` is not finite or less than one.
    */
   static fromCaipi(k: Tensor, multibandFactor: number, fovShiftFactor: number): MultiBandOp {
-    if (multibandFactor < 1) throw new Error('multibandFactor must be a positive integer.')
+    if (!Number.isInteger(multibandFactor) || multibandFactor < 1) throw new Error('multibandFactor must be a positive integer.')
     if (!Number.isFinite(fovShiftFactor) || fovShiftFactor < 1) throw new Error('fovShiftFactor must be finite and at least 1.')
     const shifts = Array.from({ length: multibandFactor }, (_, s) => (fovShiftFactor === 1 ? 0 : s / fovShiftFactor))
     return new this(k, shifts)

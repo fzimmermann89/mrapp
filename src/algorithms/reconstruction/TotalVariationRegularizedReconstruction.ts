@@ -9,7 +9,6 @@ import { normalizeDim, stack, tensor, tidyAsync } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { cg } from '../optimizers/cg.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
-import { prewhitenKspace } from '../prewhitenKspace.ts'
 import { DirectReconstruction } from './DirectReconstruction.ts'
 import type { DirectReconstructionOptions } from './DirectReconstruction.ts'
 import type { DcfMethod } from './Reconstruction.ts'
@@ -95,9 +94,8 @@ export class TotalVariationRegularizedReconstruction extends DirectReconstructio
     if (regularizationDim.length !== new Set(regularizationDim).size) throw new Error('Repeated values are not allowed in regularizationDim')
     return tidyAsync(async (own) => {
       const { acquisitionOperator, l2NormSquared, l1Norm, operator, rightHandSide, start } = own(() => {
-        if (this.noise !== null) kdata = prewhitenKspace(kdata, this.noise)
-        let acquisitionOperator = this.fourierOp
-        if (this.csmOp !== null) acquisitionOperator = acquisitionOperator.compose(this.csmOp)
+        kdata = this.prewhiten(kdata)
+        const acquisitionOperator = this.acquisitionOp
         const l2NormSquared = new L2NormSquared({ target: kdata.data })
         const nablaOperator = new FiniteDifferenceOp(regularizationDim, 'forward')
         const l1Norm = new L1NormViewAsReal({ weight: this.regularizationWeight.unsqueeze(-1, kdata.data.rank) })

@@ -1,7 +1,7 @@
 import * as mr2 from "mr2";
 import { noiseLevel, separateSliceStacks } from "@/worker/preprocessing";
 import { algorithm } from "./algorithm";
-import { acquisition, coilSensitivities, densityCompensation, densityWeights, imageFields, iterations } from "./shared";
+import { coilSensitivities, densityCompensation, densityWeights, imageFields, iterations } from "./shared";
 
 const local = { mode: ["local"] };
 
@@ -63,7 +63,7 @@ export const lowRank = algorithm({
       callback: iterations(context, "PDHG", params.iterations),
     });
     // the largest singular value of the noise in a matrix, divided among the patches that overlap in a pixel
-    const image = acquisition(recon).adjoint(kdata.data);
+    const image = recon.acquisitionOp.adjoint(kdata.data);
     const [pixels, overlap] = local ? [size ** ndim, (size / stride) ** ndim] : [image.shape.slice(-3).reduce((a, b) => a * b), 1];
     recon.regularizationWeight *= ((await noiseLevel(image)) * (Math.sqrt(pixels) + Math.sqrt(image.shape[axis]))) / overlap;
     return recon.forward(kdata);
