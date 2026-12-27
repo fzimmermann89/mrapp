@@ -1,6 +1,5 @@
 import { sizeOf } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { reshapeBroadcasted } from '../utils/reshape.ts'
 import { IdentityOp, LinearOperator } from './LinearOperator.ts'
 
 /**
@@ -48,7 +47,7 @@ export class CasoratiOp extends LinearOperator {
     if (rows.length !== this.domainSize.length || rows.some((n, k) => n !== this.domainSize[k])) {
       throw new Error('Input shape along jointDims must match domainSize')
     }
-    return reshapeBroadcasted(moved, [...batch, sizeOf(rows), moved.shape.at(-1)!])
+    return moved.reshape([...batch, sizeOf(rows), moved.shape.at(-1)!])
   }
 
   /**

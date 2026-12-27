@@ -68,7 +68,7 @@ async function clahe(data: Tensor, tileSize: number, clipLimit: number): Promise
   // the bin of every pixel in the histograms of all tiles, read back because the library adds at indices of the host
   const bin = await mr2.tidyAsync((own) => {
     const padded = own(() => normalized.indexSelect(1, reflected(h, rows * tile)).indexSelect(2, reflected(w, cols * tile)));
-    const tiles = own(() => mr2.utils.rearrange(padded, "plane (row y) (col x) -> (plane row col) (y x)", { row: rows, col: cols }));
+    const tiles = own(() => padded.rearrange("plane (row y) (col x) -> (plane row col) (y x)", { row: rows, col: cols }));
     return own(() => tiles.mul(bins).floor().clamp(0, bins - 1).add(mr2.arange(tiles.shape[0]).mul(bins).unsqueeze(-1)).cast("int32").flatten()).data();
   });
   const result = mr2.tidy(() => {

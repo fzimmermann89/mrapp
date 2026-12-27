@@ -1,5 +1,4 @@
-import { Tensor, tensor } from '../tensor/index.ts'
-import { normalizeIndex, unsqueezeRight } from '../utils/reshape.ts'
+import { Tensor, normalizeDim, tensor } from '../tensor/index.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /** A range of indices as in a Python slice. */
@@ -92,12 +91,12 @@ export class AveragingOp extends LinearOperator {
    * @throws If the size of `x` along `dim` differs from `domainSize`, or if a group is empty.
    */
   forward(x: Tensor): Tensor {
-    const dim = normalizeIndex(x.rank, this.dim)
+    const dim = normalizeDim(this.dim, x.rank)
     if (this.domainSize && this.domainSize !== x.shape[dim]) throw new Error(`Expected domain size ${this.domainSize}, got ${x.shape[dim]}`)
     this.lastDomainSize = x.shape[dim]
     const [indices, group, weights] = this.groups(x.shape[dim])
     const summed = x.indexSelect(dim, indices).indexAdd(dim, group, this.idx.length)
-    return summed.mul(unsqueezeRight(weights, x.rank - dim - 1))
+    return summed.mul(weights.unsqueeze(-1, x.rank - dim - 1))
   }
 
   /**
@@ -117,9 +116,9 @@ export class AveragingOp extends LinearOperator {
       console.warn('Domain size is not set. Guessing the last used input size of the forward pass. Consider setting the domain size explicitly.')
       this.domainSize = this.lastDomainSize
     }
-    const dim = normalizeIndex(x.rank, this.dim)
+    const dim = normalizeDim(this.dim, x.rank)
     const [indices, group, weights] = this.groups(this.domainSize)
-    const weighted = x.mul(unsqueezeRight(weights, x.rank - dim - 1))
+    const weighted = x.mul(weights.unsqueeze(-1, x.rank - dim - 1))
     return weighted.indexSelect(dim, group).indexAdd(dim, indices, this.domainSize)
   }
 }

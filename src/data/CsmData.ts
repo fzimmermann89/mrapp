@@ -3,10 +3,8 @@ import type { EspiritOptions } from '../algorithms/csm/espirit.ts'
 import { inati } from '../algorithms/csm/inati.ts'
 import { walsh } from '../algorithms/csm/walsh.ts'
 import { SensitivityOp } from '../operators/SensitivityOp.ts'
-import { stack, tidy } from '../tensor/index.ts'
+import { interpolate, padOrCrop, stack, tidy } from '../tensor/index.ts'
 import type { Shape, Tensor } from '../tensor/index.ts'
-import { applyLowres } from '../utils/interpolate.ts'
-import { padOrCrop } from '../utils/padOrCrop.ts'
 import { registerMr2 } from './Dataclass.ts'
 import { IData } from './IData.ts'
 import { IHeader } from './IHeader.ts'
@@ -159,8 +157,9 @@ export class CsmData extends IData {
 
   /** Maps by `estimate` applied to the downsampled images, upsampled and normalized over the coils. */
   private static fromLowres(idata: IData, estimate: (x: Tensor) => Tensor, downsampledSize?: number | SpatialDimension<number>): CsmData {
+    const dims = [-3, -2, -1]
     const csm = tidy(() => {
-      const upsampled = applyLowres(estimate, getDownsampledSize(idata.data.shape, downsampledSize), [-3, -2, -1])(idata.data)
+      const upsampled = interpolate(estimate(interpolate(idata.data, getDownsampledSize(idata.data.shape, downsampledSize), dims)), idata.data.shape.slice(-3), dims)
       return upsampled.div(upsampled.norm(-4, true).clamp(1e-9))
     })
     return new this(csm, idata.header)

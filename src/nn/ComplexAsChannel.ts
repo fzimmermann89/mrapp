@@ -1,6 +1,5 @@
 import { isComplex, step, tidy } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { rearrange } from '../utils/rearrange.ts'
 
 /** A network on real tensors, as `OnnxModel`. */
 export interface Module {
@@ -39,7 +38,7 @@ export class ComplexAsChannel {
    *   `convertBack`, otherwise as returned by the network.
    */
   async forward(...x: Tensor[]): Promise<Tensor> {
-    const real = tidy(() => x.map((c) => (isComplex(c.dtype) ? rearrange(c.viewAsReal(), 'batch channel ... complex -> batch (channel complex) ...') : c)))
+    const real = tidy(() => x.map((c) => (isComplex(c.dtype) ? c.viewAsReal().rearrange('batch channel ... complex -> batch (channel complex) ...') : c)))
     let outputs: Tensor[]
     try {
       outputs = await this.module.forward(...real)
@@ -47,6 +46,6 @@ export class ComplexAsChannel {
       for (const [k, r] of real.entries()) if (r !== x[k]) r.dispose()
     }
     if (!this.convertBack) return step(outputs, ([y]) => y)
-    return step(outputs, ([y]) => rearrange(y, 'batch (channel complex) ... -> batch channel ... complex', { complex: 2 }).contiguous().viewAsComplex())
+    return step(outputs, ([y]) => y.rearrange('batch (channel complex) ... -> batch channel ... complex', { complex: 2 }).contiguous().viewAsComplex())
   }
 }

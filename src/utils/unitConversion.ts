@@ -29,12 +29,6 @@ export const mmToM = <T extends Value>(mm: T): T => scale(mm, 1 / 1000)
 /** Convert m to mm. */
 export const mToMm = <T extends Value>(m: T): T => scale(m, 1000)
 
-/** Convert micrometer to m. */
-export const micrometerToM = <T extends Value>(micrometer: T): T => scale(micrometer, 1e-6)
-
-/** Convert m to micrometer. */
-export const mToMicrometer = <T extends Value>(m: T): T => scale(m, 1e6)
-
 /** Convert degree to radians. */
 export const degToRad = <T extends Value>(deg: T): T => scale(deg, Math.PI / 180)
 
@@ -50,15 +44,3 @@ export const radToDeg = <T extends Value>(rad: T): T => scale(rad, 180 / Math.PI
  */
 export const lamorFrequencyToMagneticField = <T extends Value>(lamorFrequency: T, gyromagneticRatio = GYROMAGNETIC_RATIO_PROTON): T =>
   scale(lamorFrequency, 1 / gyromagneticRatio)
-
-/**
- * Convert the magnetic field strength in T to the Lamor frequency in Hz.
- *
- * @param magneticFieldStrength - Strength of the magnetic field in T.
- * @param gyromagneticRatio - Gyromagnetic ratio in Hz/T, by default that of the 1H proton.
- * @returns Lamor frequency in Hz.
- */
-export const magneticFieldToLamorFrequency = <T extends Value>(
-  magneticFieldStrength: T,
-  gyromagneticRatio = GYROMAGNETIC_RATIO_PROTON,
-): T => scale(magneticFieldStrength, gyromagneticRatio)

@@ -1,8 +1,7 @@
 import { outputLike, outputs } from '../../operators/Operator.ts'
 import type { Output } from '../../operators/Operator.ts'
-import { isComplex, item, step, tidy, zeros } from '../../tensor/index.ts'
+import { isComplex, item, step, tidy, vdot, zeros } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { dot } from '../../utils/dot.ts'
 import { applyOperator } from './cg.ts'
 import type { OperatorLike } from './cg.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
@@ -82,8 +81,8 @@ export async function bicg<T extends Output>(operator: OperatorLike, rhs: T, opt
   }
   const complex = rightHandSide.map((r) => isComplex(r.dtype))
   const forceReal = complex.some(Boolean) && !complex.every(Boolean)
-  const vdot = (a: Tensor[], b: Tensor[]): Tensor => (forceReal ? dot(a, b).real() : dot(a, b))
-  const converged = async (r: Tensor[]): Promise<boolean> => (await item(() => vdot(r, r).real())) <= tolerance ** 2
+  const inner = (a: Tensor[], b: Tensor[]): Tensor => (forceReal ? vdot(a, b).real() : vdot(a, b))
+  const converged = async (r: Tensor[]): Promise<boolean> => (await item(() => inner(r, r).real())) <= tolerance ** 2
 
   const residual = tidy(() => applyOperator(operator, solution).map((y, k) => rightHandSide[k].sub(y)))
   const arbitrary = residual.map((r) => r.detach())
@@ -95,14 +94,14 @@ export async function bicg<T extends Output>(operator: OperatorLike, rhs: T, opt
     const half = tidy(() => {
       const { residual, operatorSearch: oldOperatorSearch, alpha: oldAlpha, omega, previous } = state
       let searchDirection = state.searchDirection
-      const arbitraryDotResidual = vdot(arbitrary, residual)
+      const arbitraryDotResidual = inner(arbitrary, residual)
       if (previous && oldAlpha && omega && oldOperatorSearch) {
         const beta = arbitraryDotResidual.div(previous).mul(oldAlpha.div(omega))
         searchDirection = residual.map((r, k) => r.add(searchDirection[k].sub(oldOperatorSearch[k].mul(omega)).mul(beta)))
       }
       const preconditionedSearch = applyOperator(preconditionerInverse, searchDirection)
       const operatorSearch = applyOperator(operator, preconditionedSearch)
-      const alpha = arbitraryDotResidual.div(vdot(arbitrary, operatorSearch))
+      const alpha = arbitraryDotResidual.div(inner(arbitrary, operatorSearch))
       const interim = residual.map((r, k) => r.sub(operatorSearch[k].mul(alpha)))
       return { searchDirection, preconditionedSearch, operatorSearch, alpha, interim, previous: arbitraryDotResidual }
     })
@@ -115,7 +114,7 @@ export async function bicg<T extends Output>(operator: OperatorLike, rhs: T, opt
       }
       const preconditionedInterim = applyOperator(preconditionerInverse, interim)
       const operatorInterim = applyOperator(operator, preconditionedInterim)
-      omega = vdot(operatorInterim, interim).div(vdot(operatorInterim, operatorInterim).real())
+      omega = inner(operatorInterim, interim).div(inner(operatorInterim, operatorInterim).real())
       solution = solution.map((x, k) => x.add(preconditionedSearch[k].mul(alpha)).add(preconditionedInterim[k].mul(omega!)))
       const residual = interim.map((r, k) => r.sub(operatorInterim[k].mul(omega!)))
       return { solution, residual, searchDirection, operatorSearch, alpha, omega, previous }

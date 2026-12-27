@@ -1,5 +1,5 @@
 /** Reordering of tensor elements described by a pattern with named axes. */
-import type { Shape, Tensor } from '../tensor/index.ts'
+import type { Tensor } from './tensor.ts'
 
 /** One dimension of a side of a pattern. */
 interface Group {
@@ -49,16 +49,10 @@ const expandEllipsis = (groups: Group[], ellipsis: string[]): string[][] =>
  * @param x - Tensor to rearrange.
  * @param pattern - The pattern, `input -> output`.
  * @param sizes - Sizes of axes that cannot be inferred when a dimension is split.
- * @param reshape - Replaces the reshape that is used to split and join dimensions.
  * @returns The rearranged tensor, a view where no copy is needed.
  * @throws If the pattern is malformed or does not match the shape of `x`.
  */
-export function rearrange(
-  x: Tensor,
-  pattern: string,
-  sizes: Readonly<Record<string, number>> = {},
-  reshape: (x: Tensor, shape: Shape) => Tensor = (t, shape) => t.reshape(shape),
-): Tensor {
+export function rearrange(x: Tensor, pattern: string, sizes: Readonly<Record<string, number>> = {}): Tensor {
   const sides = pattern.split('->')
   if (sides.length !== 2) throw new Error(`pattern should match (.+)->(.+) but got ${pattern}.`)
   const [left, right] = sides.map(parse)
@@ -87,11 +81,8 @@ export function rearrange(
     if (unknown.length === 1) size.set(unknown[0], x.shape[d] / known)
     else if (known !== x.shape[d]) throw new Error(`Shape [${x.shape}] does not match the pattern '${pattern}'`)
   })
-  const sameShape = (a: Shape, b: Shape): boolean => a.length === b.length && a.every((n, d) => n === b[d])
   const elementary = inputAxes.map((axis) => size.get(axis)!)
   const final = output.map((axes) => axes.reduce((product, axis) => product * size.get(axis)!, 1))
-  let result = sameShape(x.shape, elementary) ? x : reshape(x, elementary)
   const order = outputAxes.map((axis) => inputAxes.indexOf(axis))
-  if (order.some((d, k) => d !== k)) result = result.permute(order)
-  return sameShape(result.shape, final) ? result : reshape(result, final)
+  return x.reshape(elementary).permute(order).reshape(final)
 }

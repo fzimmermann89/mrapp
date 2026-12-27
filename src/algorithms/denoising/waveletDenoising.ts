@@ -3,8 +3,7 @@ import { L1NormViewAsReal } from '../../operators/functionals/L1NormViewAsReal.t
 import { WaveletOp } from '../../operators/WaveletOp.ts'
 import { waveletFilters } from '../../operators/wavelets.ts'
 import type { WaveletType } from '../../operators/wavelets.ts'
-import { Tensor, broadcastShapes, isComplex, isFloating, tensor, tidy } from '../../tensor/index.ts'
-import { normalizeIndex } from '../../utils/reshape.ts'
+import { Tensor, broadcastShapes, isComplex, isFloating, normalizeDim, tensor, tidy } from '../../tensor/index.ts'
 
 /** Options of {@link waveletDenoising}. */
 export interface WaveletDenoisingOptions {
@@ -49,7 +48,7 @@ export function waveletDenoising<Image extends Tensor | IData>(
   const { waveletName = 'db4', level } = options
   const image = idata instanceof Tensor ? idata : idata.data
   if (!isFloating(image.dtype)) throw new Error('Input must have float32 or complex64 dtype')
-  const dims = regularizationDim.map((d) => normalizeIndex(image.rank, d))
+  const dims = regularizationDim.map((d) => normalizeDim(d, image.rank))
   if (new Set(dims).size !== dims.length) throw new Error('Repeated values are not allowed in regularizationDim')
   if (dims.some((d) => image.shape[d] === 0)) throw new Error('Selected axes must have positive lengths')
   if (level !== undefined && (!Number.isInteger(level) || level < 0)) throw new Error('level must be a nonnegative integer or undefined')

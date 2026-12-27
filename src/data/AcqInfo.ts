@@ -18,12 +18,8 @@ export type ConvertTimeStamp = (timestamp: ArrayLike<number>, name: TimeStampNam
 
 /** Convert Siemens time stamps (2.5 ms steps) to seconds. */
 export const convertTimeStampFromSiemens: ConvertTimeStamp = (timestamp) => Array.from(timestamp, (t) => t * 2.5e-3)
-/** Convert a time stamp in seconds to Siemens time steps (2.5 ms). */
-export const convertTimeStampToSiemens = (timestamp: number): number => Math.round(timestamp / 2.5e-3)
 /** Convert OSI2 time stamps (1 ms steps) to seconds. */
 export const convertTimeStampFromOsi2: ConvertTimeStamp = (timestamp) => Array.from(timestamp, (t) => t * 1e-3)
-/** Convert a time stamp in seconds to OSI2 time steps (1 ms). */
-export const convertTimeStampToOsi2 = (timestamp: number): number => Math.round(timestamp * 1e3)
 
 /** Shape of the default values of the fields. */
 const SHAPE = [1, 1, 1, 1, 1]

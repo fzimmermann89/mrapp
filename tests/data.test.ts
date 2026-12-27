@@ -3,10 +3,9 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import * as m from '../src/index.ts'
-import { hostMask } from '../src/utils/indexing.ts'
 import { assertClose, loadFixture, useGPU } from './helpers.ts'
 
-const { tensor, stack, arange } = m
+const { arange, hostMask, stack, tensor } = m
 const { AcqIdx, AcqInfo, CsmData, DcfData, EncodingLimits, IData, KData, KNoise, KHeader, KTrajectory, Rotation, SpatialDimension, makeHeader, readIsmrmrd } = m.data
 const { KTrajectoryCartesian, KTrajectoryIsmrmrd, KTrajectoryRadial2D, KTrajectoryRpe, KTrajectorySpiral2D, KTrajectorySunflowerGoldenRpe } = m.data
 

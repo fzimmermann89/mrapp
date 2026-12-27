@@ -1,5 +1,4 @@
-import { Tensor, broadcastTensors, cat, einsum, keep, ones, step, tidy } from '../tensor/index.ts'
-import { normalizeIndex } from '../utils/reshape.ts'
+import { Tensor, broadcastTensors, cat, einsum, keep, normalizeDim, ones, step, tidy } from '../tensor/index.ts'
 import { Operator } from './Operator.ts'
 
 /** A signal model given as an operator or as a function returning the signal. */
@@ -90,7 +89,7 @@ export class DictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
       let args = x
       let stored = x
       if (this.indexOfScalingParameter !== null) {
-        const scalingPosition = normalizeIndex(x.length, this.indexOfScalingParameter)
+        const scalingPosition = normalizeDim(this.indexOfScalingParameter, x.length)
         args = x.with(scalingPosition, ones([], x[scalingPosition].dtype))
         stored = x.filter((_, k) => k !== scalingPosition)
       }
@@ -147,7 +146,7 @@ export class DictionaryMatchOp extends Operator<[Tensor], Tensor[]> {
           if (this.indexOfScalingParameter !== null) {
             // the similarity with the matched entry is the inner product that gives the scale
             const scale = similarity.takeAlongDim(idx.unsqueeze(1), 1).squeeze(1).mul(this.inverseNormY!.indexSelect(0, idx))
-            match.splice(normalizeIndex(match.length + 1, this.indexOfScalingParameter), 0, scale)
+            match.splice(normalizeDim(this.indexOfScalingParameter, match.length + 1), 0, scale)
           }
           return match
         }),

@@ -1,5 +1,4 @@
 import { Tensor, tensor, where } from '../../tensor/index.ts'
-import { unsqueezeTensorsLeft } from '../../utils/reshape.ts'
 import { KTrajectory } from '../KTrajectory.ts'
 import { KTrajectoryCalculator } from './KTrajectoryCalculator.ts'
 import type { TrajectoryArguments } from './KTrajectoryCalculator.ts'
@@ -53,7 +52,7 @@ export class KTrajectoryRpe extends KTrajectoryCalculator {
     const angles = args.k2Idx.mul(this.angle)
     const radial = this.applyShiftsBetweenRpeLines(args.k1Idx.sub(args.k1Center).cast('float32'), args.k2Idx)
     const kx = this.readout(args.nK0, args.k0Center, args.reversedReadoutMask)
-    const [z, y, x] = unsqueezeTensorsLeft([radial.mul(angles.sin()), radial.mul(angles.cos()), kx], 5)
+    const [z, y, x] = [radial.mul(angles.sin()), radial.mul(angles.cos()), kx].map((k) => k.unsqueeze(0, 5 - k.rank))
     return KTrajectory.create(z, y, x)
   }
 }

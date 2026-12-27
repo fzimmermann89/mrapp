@@ -51,12 +51,3 @@ export const isNoiseAcquisition = (acquisition: AcquisitionHead): boolean => has
  */
 export const isCoilCalibrationAcquisition = (acquisition: AcquisitionHead): boolean =>
   hasFlag(acquisition, AcqFlags.ACQ_IS_PARALLEL_CALIBRATION | AcqFlags.ACQ_IS_PARALLEL_CALIBRATION_AND_IMAGING)
-
-/**
- * Test if an acquisition was obtained with a certain number of receiver coils.
- *
- * @param nCoils - Number of receiver coils.
- * @param acquisition - ISMRMRD acquisition header.
- * @returns `true` if the acquisition has `nCoils` active channels.
- */
-export const hasNCoils = (nCoils: number, acquisition: AcquisitionHead): boolean => acquisition.active_channels === nCoils

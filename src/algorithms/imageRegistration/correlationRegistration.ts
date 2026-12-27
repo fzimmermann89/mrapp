@@ -1,8 +1,7 @@
 import { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { ones, tensor, tidy, where } from '../../tensor/index.ts'
+import { ones, padOrCrop, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { gaussianFilter } from '../../utils/filters.ts'
-import { padOrCrop } from '../../utils/padOrCrop.ts'
 
 /** Options of {@link correlationRegistration}. */
 export interface CorrelationRegistrationOptions {

@@ -1,7 +1,6 @@
 import { varimax } from '../algorithms/varimax.ts'
 import { broadcastShapes, eigh, einsum } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { rearrange } from '../utils/rearrange.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /** Options of `PCACompressionOp`. */
@@ -45,7 +44,7 @@ export class PCACompressionOp extends LinearOperator {
     const correlation = einsum('... joint comp1, ... joint comp2 -> ... comp1 comp2', centred.conj(), centred)
     const [, vectors] = eigh(correlation)
     // eigenvalues ascend: the last components are the strongest
-    const v = rearrange(vectors, '... comp1 comp2 -> ... 1 comp2 comp1')
+    const v = vectors.rearrange('... comp1 comp2 -> ... 1 comp2 comp1')
       .narrow(-2, vectors.shape.at(-1)! - nComponents, nComponents)
       .flip(-2)
     this.compressionMatrix = rotate ? varimax(v) : v

@@ -7,9 +7,8 @@ import { CasoratiOp } from '../operators/CasoratiOp.ts'
 import { FastFourierOp } from '../operators/FastFourierOp.ts'
 import type { LinearOperator } from '../operators/LinearOperator.ts'
 import { PCACompressionOp } from '../operators/PCACompressionOp.ts'
-import { Tensor, arange, broadcastShapes, full, ones, tensor, tidyAsync } from '../tensor/index.ts'
+import { Tensor, arange, broadcastShapes, full, normalizeDim, normalizeDims, ones, tensor, tidyAsync } from '../tensor/index.ts'
 import { gaussianWindow, hannWindow, radialHannWindow } from '../utils/filters.ts'
-import { normalizeIndex, normalizeIndices } from '../utils/reshape.ts'
 import { AcqInfo, convertTimeStampFromOsi2, convertTimeStampFromSiemens } from './AcqInfo.ts'
 import type { AcqIdxName } from './AcqInfo.ts'
 import { Dataclass, registerMr2 } from './Dataclass.ts'
@@ -381,7 +380,7 @@ export class KData extends Dataclass {
    */
   override squeeze(dims?: number | readonly number[]): this {
     const shape = this.shape
-    const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeIndices(shape.length, dims)
+    const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeDims(dims, shape.length)
     if (removed.length && shape.length - removed.length < 5) console.warn('Squeezing leaves fewer dimensions than the usual (*other, coil, k2, k1, k0).')
     for (const d of removed) {
       if (d < shape.length - 4) continue
@@ -433,17 +432,17 @@ export class KData extends Dataclass {
     options: { batchDims?: readonly number[]; jointDims?: readonly number[]; rotate?: boolean } = {},
   ): [this, LinearOperator] {
     const rank = this.data.rank
-    const coilDim = normalizeIndex(rank, -4)
+    const coilDim = normalizeDim(-4, rank)
     if (nCompressedCoils > this.data.shape[coilDim]) {
       throw new Error(`Number of compressed coils (${nCompressedCoils}) cannot be greater than the number of current coils (${this.data.shape[coilDim]}).`)
     }
     if (options.batchDims && options.jointDims) throw new Error('Either batchDims or jointDims can be defined not both.')
     let jointDims: number[]
     if (options.jointDims) {
-      jointDims = normalizeIndices(rank, options.jointDims)
+      jointDims = normalizeDims(options.jointDims, rank)
       if (jointDims.includes(coilDim)) throw new Error('Coil dimension must not be in jointDims')
     } else {
-      const batchDims = normalizeIndices(rank, options.batchDims)
+      const batchDims = normalizeDims(options.batchDims ?? [], rank)
       if (batchDims.includes(coilDim)) throw new Error('Coil dimension must not be in batchDims')
       jointDims = this.data.shape.map((_, d) => d).filter((d) => !batchDims.includes(d) && d !== coilDim)
     }
@@ -581,7 +580,7 @@ export class KData extends Dataclass {
   async partialFourier(dim = -2, method: 'pocs' | 'homodyne' = 'pocs', options: { nIterations?: number } = {}): Promise<this> {
     const data = this.data.expand(broadcastShapes(this.data.shape, this.traj.shape))
     const rank = data.rank
-    const axis = normalizeIndex(rank, dim) - rank
+    const axis = normalizeDim(dim, rank) - rank
     if (axis < -3) throw new Error('dim must select one of the last three KData dimensions.')
     if (method !== 'pocs' && method !== 'homodyne') throw new Error("method must be 'pocs' or 'homodyne'.")
     const along = (d: number, size: number): number[] => data.shape.map((_, k) => (k === rank + d ? size : 1))

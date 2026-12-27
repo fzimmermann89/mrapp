@@ -67,6 +67,17 @@ test('views and indexing', async () => {
   await assertClose(m.arange(5).fftshift([0]).ifftshift([0]), m.arange(5))
   await assertClose(m.cat([x.index(0, 0), x.index(1, 2)]), [0, 1, 2, 3, 20, 21, 22, 23])
   await assertClose(m.stack([x.index(0, 0, [0, 2]), x.index(1, 2, [0, 2])], 1), [[0, 20], [1, 21]])
+  // positions and masks: one dimension, pairs of neighbouring and of separated dimensions
+  await assertClose(x.index(0, '...', Int32Array.of(-1, 0)), [[3, 0], [7, 4], [11, 8]])
+  await assertClose(x.index(1, Int32Array.of(0, 2), Int32Array.of(1, 3)), [13, 23])
+  assert.deepEqual(x.index(null, Int32Array.of(0, 2), Int32Array.of(1, 3)).shape, [2, 2])
+  await assertClose(x.index(Int32Array.of(1, 0), [0, 2], Int32Array.of(2)), [[14, 18], [2, 6]])
+  await assertClose(x.index(0, await m.hostMask(x.index(0).gt(8))), [9, 10, 11])
+  assert.deepEqual(x.index(null, m.tensor([[0, 1], [2, 0]], { dtype: 'int32' })).shape, [2, 2, 2, 4])
+  const [picked] = m.grad((t) => t.index(1, Int32Array.of(0, 0), Int32Array.of(1, 1)).sum(), [x])
+  await assertClose(picked.index(1, 0), [0, 2, 0, 0])
+  assert.throws(() => x.index(Int32Array.of(2)), /out of range/)
+  assert.throws(() => x.index(Int32Array.of(0, 1), Int32Array.of(0, 1, 2)), /paired/)
   await assertClose(x.indexSelect(2, [3, 0]).index(0), [[3, 0], [7, 4], [11, 8]])
   await assertClose(m.arange(4).indexAdd(0, [1, 1, 0, 1], 3), [2, 4, 0])
   await assertClose(x.permute([2, 1, 0]).indexAdd(0, [1, 1, 0, 1], 2).index(null, 0, 1), [14, 40])
@@ -254,7 +265,7 @@ test('caches of tensors do not outlive the backend', async () => {
       x.fft().abs(),
       x.index(null, [0, 16]).fft().abs(),
       x.indexSelect(1, [3, 0, 3]).indexAdd(1, [1, 1, 0], 2),
-      m.utils.interpolate(x, [5], [-1], 'linear'),
+      m.interpolate(x, [5], [-1], 'linear'),
       m.full([2], 3).add(m.zeros([2])),
       new m.operators.FiniteDifferenceOp([-1], 'forward').forward(x),
     ]

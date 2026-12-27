@@ -1,7 +1,6 @@
 import { cgFixed } from '../algorithms/optimizers/cg.ts'
-import { noGrad, tidy } from '../tensor/index.ts'
+import { noGrad, tidy, vdot } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { dot } from '../utils/dot.ts'
 import { LinearOperator } from './LinearOperator.ts'
 import type { LinearOperatorMatrix } from './LinearOperatorMatrix.ts'
 import { Operator } from './Operator.ts'
@@ -87,7 +86,7 @@ export class ConjugateGradientOp extends Operator<Tensor[], Tensor[]> {
           throw new Error('LinearOperator requires a single initial value tensor.')
         }
         // clip in case the right hand side is zero
-        const tolerance = dot(rhs, rhs).real().sqrt().clamp(1e-6).mul(this.tolerance)
+        const tolerance = vdot(rhs, rhs).real().sqrt().clamp(1e-6).mul(this.tolerance)
         return cgFixed(operator, rhs, this.maxIterations, { initialValue, tolerance })
       }),
     )

@@ -2,7 +2,7 @@
 import { backend, kernelHead, perDevice, run } from '../backend/device.ts'
 import { PRELUDE, cast, contiguous, mul } from './map.ts'
 import { Tensor, keep, noGrad, record, tensor, tidy } from './tensor.ts'
-import { moveaxis, narrow, normalizeDim, pad } from './views.ts'
+import { moveaxis, narrow, normalizeDims, pad } from './views.ts'
 
 /** Which direction is scaled by `1/n`: the inverse (`backward`), the forward, or both by `1/sqrt(n)` (`ortho`). */
 export type FFTNorm = 'backward' | 'ortho' | 'forward'
@@ -225,7 +225,7 @@ const DUAL: Record<FFTNorm, FFTNorm> = { backward: 'forward', ortho: 'ortho', fo
  * @throws If a transformed dimension is empty.
  */
 export function fft(x: Tensor, dims: number | number[] = -1, norm: FFTNorm = 'backward', centered = false): Tensor {
-  const axes = [dims].flat().map((d) => normalizeDim(d, x.rank))
+  const axes = normalizeDims(dims, x.rank)
   return record(transformAll(x, axes, norm, false, centered), [x], (g) => [ifft(g, axes, DUAL[norm], centered)], [])
 }
 
@@ -241,6 +241,6 @@ export function fft(x: Tensor, dims: number | number[] = -1, norm: FFTNorm = 'ba
  * @param centered - Whether index `n // 2` is the origin in both domains.
  */
 export function ifft(x: Tensor, dims: number | number[] = -1, norm: FFTNorm = 'backward', centered = false): Tensor {
-  const axes = [dims].flat().map((d) => normalizeDim(d, x.rank))
+  const axes = normalizeDims(dims, x.rank)
   return record(transformAll(x, axes, norm, true, centered), [x], (g) => [fft(g, axes, DUAL[norm], centered)], [])
 }

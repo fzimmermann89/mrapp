@@ -1,6 +1,5 @@
 import { sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { GYROMAGNETIC_RATIO_PROTON } from '../../utils/unitConversion.ts'
 import { SignalModel } from '../SignalModel.ts'
 
@@ -60,10 +59,10 @@ export class WASABITI extends SignalModel<[b0Shift: Tensor, relativeB1: Tensor, 
    */
   forward(b0Shift: Tensor, relativeB1: Tensor, t1: Tensor): Tensor {
     const ndim = Math.max(b0Shift.rank, relativeB1.rank, t1.rank)
-    const offsets = unsqueezeRight(this.offsets, ndim - this.offsets.rank + 1)
-    const recoveryTime = unsqueezeRight(this.recoveryTime, ndim - this.recoveryTime.rank + 1)
-    const b1Nominal = unsqueezeRight(this.b1Nominal, ndim - this.b1Nominal.rank)
-    const rfDuration = unsqueezeRight(this.rfDuration, ndim - this.rfDuration.rank)
+    const offsets = this.offsets.unsqueeze(-1, ndim - this.offsets.rank + 1)
+    const recoveryTime = this.recoveryTime.unsqueeze(-1, ndim - this.recoveryTime.rank + 1)
+    const b1Nominal = this.b1Nominal.unsqueeze(-1, ndim - this.b1Nominal.rank)
+    const rfDuration = this.rfDuration.unsqueeze(-1, ndim - this.rfDuration.rank)
     const b1 = b1Nominal.mul(relativeB1).mul(this.gamma)
     const offsetsShifted = offsets.sub(b0Shift)
     const mzInitial = sub(1, recoveryTime.neg().div(t1).exp())

@@ -1,7 +1,6 @@
 import { FastFourierOp } from '../../operators/FastFourierOp.ts'
-import { polar, step, tidy, tidyAsync, where } from '../../tensor/index.ts'
+import { normalizeDim, normalizeDims, polar, step, tidy, tidyAsync, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { normalizeIndex, normalizeIndices } from '../../utils/reshape.ts'
 import { partialFourierCenter } from './homodyne.ts'
 
 /**
@@ -26,8 +25,8 @@ export async function pocs(kspace: Tensor, acquiredMask: Tensor, dims: readonly 
   const { nIterations = 10 } = options
   if (nIterations < 0) throw new Error('nIterations must be non-negative.')
   if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')
-  const fourierDims = normalizeIndices(kspace.rank, dims)
-  const axis = normalizeIndex(kspace.rank, partialFourierDim)
+  const fourierDims = normalizeDims(dims, kspace.rank)
+  const axis = normalizeDim(partialFourierDim, kspace.rank)
   if (!fourierDims.includes(axis)) throw new Error('Fourier dimensions must be non-empty and include partialFourierDim.')
   const fourierOp = new FastFourierOp({ dims: fourierDims })
   return tidyAsync(async (own) => {

@@ -1,5 +1,4 @@
 import { Generator, arange, tensor } from '../../tensor/index.ts'
-import { unsqueezeTensorsLeft } from '../../utils/reshape.ts'
 import { KTrajectory } from '../KTrajectory.ts'
 import { SpatialDimension } from '../SpatialDimension.ts'
 import { KTrajectoryCalculator } from './KTrajectoryCalculator.ts'
@@ -43,7 +42,7 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
     const kx = this.readout(args.nK0, args.k0Center, args.reversedReadoutMask)
     const ky = args.k1Idx.sub(args.k1Center).cast('float32')
     const kz = args.k2Idx.sub(args.k2Center).cast('float32')
-    const [z, y, x] = unsqueezeTensorsLeft([kz, ky, kx], 5)
+    const [z, y, x] = [kz, ky, kx].map((k) => k.unsqueeze(0, 5 - k.rank))
     return KTrajectory.create(z, y, x)
   }
 
@@ -151,7 +150,7 @@ export class KTrajectoryCartesian extends KTrajectoryCalculator {
       shape[k + 1] = nKeep
       return tensor(Float32Array.from(samples.flat()), { shape: [...nOther, ...shape] })
     })
-    return KTrajectory.create(...(unsqueezeTensorsLeft([kz, ky, kx], 5) as [typeof kz, typeof ky, typeof kx]))
+    return KTrajectory.create(...([kz, ky, kx].map((k) => k.unsqueeze(0, 5 - k.rank)) as [typeof kz, typeof ky, typeof kx]))
   }
 
   /**

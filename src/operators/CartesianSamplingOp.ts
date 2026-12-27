@@ -1,10 +1,8 @@
 import { TrajType } from '../data/enums.ts'
 import type { KTrajectory } from '../data/KTrajectory.ts'
 import { SpatialDimension } from '../data/SpatialDimension.ts'
-import { arange, full, ones, sizeOf, tensor, tidy, tidyAsync, where } from '../tensor/index.ts'
+import { arange, full, ones, reduceRepeat, sizeOf, tensor, tidy, tidyAsync, where } from '../tensor/index.ts'
 import type { Shape, Tensor } from '../tensor/index.ts'
-import { reduceRepeat } from '../utils/reduceRepeat.ts'
-import { unsqueezeRight } from '../utils/reshape.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /**
@@ -84,7 +82,7 @@ export class CartesianSamplingOp extends LinearOperator {
     const kidxTensor = tidy(() => {
       const [kzIdx, kyIdx, kxIdx] = [traj.kz, traj.ky, traj.kx].map((k, d) => {
         if (onGrid[d]) return k.round().cast('int32').add(grid[d] >> 1)
-        return unsqueezeRight(arange(0, acquired[d], 1, 'int32'), 2 - d)
+        return arange(0, acquired[d], 1, 'int32').unsqueeze(-1, 2 - d)
       })
       const insideEncodingMatrix = [kzIdx, kyIdx, kxIdx].map((idx, d) => idx.ge(0).logicalAnd(idx.lt(grid[d]))).reduce((a, b) => a.logicalAnd(b))
       const kidx = kzIdx.mul(grid[1] * grid[2]).add(kyIdx.mul(grid[2])).add(kxIdx)

@@ -1,7 +1,6 @@
 import type { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { Complex, cat, eigh, einsum, sizeOf, tensor, tidy, where } from '../../tensor/index.ts'
+import { Complex, cat, eigh, einsum, sizeOf, slidingWindow, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { slidingWindow } from '../../utils/slidingWindow.ts'
 import { powerIterationStart } from './walsh.ts'
 
 /** Options of {@link espirit}. */

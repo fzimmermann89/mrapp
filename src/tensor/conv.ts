@@ -5,7 +5,7 @@ import type { DType } from './dtype.ts'
 import { indexAdd, indexSelect } from './gather.ts'
 import { PRELUDE, cast, conj, contiguous, where } from './map.ts'
 import { MAX_RANK, Tensor, record, tidy } from './tensor.ts'
-import { narrow, normalizeDim, pad, ones, permute, reshape, squeeze, unsqueeze } from './views.ts'
+import { narrow, normalizeDim, normalizeDims, pad, ones, permute, reshape, squeeze, unsqueeze } from './views.ts'
 
 /** Padding of each spatial dimension: one width for both sides or `[before, after]`. A number holds for all. */
 export type ConvPadding = number | readonly (number | readonly [number, number])[]
@@ -344,4 +344,31 @@ export function adjointPadNd(x: Tensor, widths: readonly (readonly [number, numb
     const n = cropped.shape[d] - widths[k][0] - widths[k][1]
     return indexAdd(cropped, d, padSource(n, widths[k], mode), n)
   }, x)
+}
+
+/**
+ * Change the shape of `data` by center cropping or symmetric padding.
+ *
+ * The fftshift centre at `size // 2` of each dimension stays the centre: element `oldSize // 2` of the data ends up at
+ * `newSize // 2`.
+ *
+ * @param data - Data to pad or crop.
+ * @param newShape - Desired sizes of the dimensions `dims`.
+ * @param dims - Dimensions that `newShape` corresponds to. By default the last `newShape.length` dimensions.
+ * @param mode - Mode to use for padding.
+ * @param value - Value to use for constant padding.
+ * @returns Data padded or cropped to the shape, or `data` itself if it has the shape already.
+ * @throws If `newShape` has more entries than `data` has dimensions or not as many as `dims`, or if `dims` has repeated
+ *   values.
+ */
+export function padOrCrop(data: Tensor, newShape: readonly number[], dims?: readonly number[], mode: PadMode = 'constant', value = 0): Tensor {
+  if (newShape.length > data.rank) throw new Error('length of new shape should not exceed dimensions of data')
+  if (dims !== undefined && newShape.length !== dims.length) throw new Error('length of shape should match length of dim')
+  const axes = normalizeDims(dims ?? newShape.map((_, k) => k - newShape.length), data.rank)
+  const pad = axes.map((d, k): [number, number] => {
+    const before = (newShape[k] >> 1) - (data.shape[d] >> 1)
+    return [before, newShape[k] - data.shape[d] - before]
+  })
+  if (!pad.flat().some(Boolean)) return data
+  return padNd(data, pad, { dims: axes, mode, value })
 }

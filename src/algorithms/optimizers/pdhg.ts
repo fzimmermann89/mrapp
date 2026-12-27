@@ -3,8 +3,7 @@ import { ZeroFunctional } from '../../operators/functionals/ZeroFunctional.ts'
 import { IdentityOp, LinearOperator } from '../../operators/LinearOperator.ts'
 import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
-import { Generator, Tensor, step, tidy, tidyAsync, zeros } from '../../tensor/index.ts'
-import { dot } from '../../utils/dot.ts'
+import { Generator, Tensor, step, tidy, tidyAsync, vdot, zeros } from '../../tensor/index.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
 /** Status that {@link pdhg} passes to its callback. */
@@ -162,7 +161,7 @@ export async function pdhg(
       relaxed = primals.map((x, k) => old[k].add(x.sub(old[k]).mul(1 + relaxation)))
       if (tolerance === 0) return { primals, relaxed, duals }
       const change = primals.map((x, k) => old[k].sub(x))
-      const converged = dot(change, change).real().lt(dot(primals, primals).real().mul(tolerance ** 2))
+      const converged = vdot(change, change).real().lt(vdot(primals, primals).real().mul(tolerance ** 2))
       return { primals, relaxed, duals, converged }
     })
     if (state.converged && (await state.converged.item())) break

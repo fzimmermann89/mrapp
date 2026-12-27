@@ -6,11 +6,8 @@ import type { KNoise } from '../../data/KNoise.ts'
 import { CartesianSamplingOp } from '../../operators/CartesianSamplingOp.ts'
 import { FastFourierOp } from '../../operators/FastFourierOp.ts'
 import { SensitivityOp } from '../../operators/SensitivityOp.ts'
-import { broadcastShapes, cat, eye, ones, pinv, sizeOf, solve, stack, step, tidy, tidyAsync, where, zeros } from '../../tensor/index.ts'
-import type { Tensor } from '../../tensor/index.ts'
-import type { BoolMask } from '../../utils/indexing.ts'
-import { padOrCrop } from '../../utils/padOrCrop.ts'
-import { slidingWindow } from '../../utils/slidingWindow.ts'
+import { broadcastShapes, cat, eye, ones, padOrCrop, pinv, sizeOf, slidingWindow, solve, stack, step, tidy, tidyAsync, where, zeros } from '../../tensor/index.ts'
+import type { Mask, Tensor } from '../../tensor/index.ts'
 import { csmWalsh, Reconstruction } from './Reconstruction.ts'
 import type { CsmCalculation } from './Reconstruction.ts'
 
@@ -48,7 +45,7 @@ export class GrappaReconstruction extends Reconstruction {
   /** Fitted kernels, one per source pattern, shape `(patterns, ..., coils, coils, *kernelSize)`. */
   kernels!: Tensor
   /** The source patterns of the kernels. */
-  patterns!: BoolMask[]
+  patterns!: Mask[]
   /** Flattened grid positions that each kernel fills. */
   targets!: Int32Array[]
   /** Positions in the grid, zero-padded by the kernel, of the sources of each kernel, `(targets * sources)`. */
@@ -110,7 +107,7 @@ export class GrappaReconstruction extends Reconstruction {
    * @throws If the pattern is not 3D with odd widths, includes its center or selects no source, or if the
    *   regularization is negative or not finite.
    */
-  static calibrate(acs: Tensor, sourcePattern: BoolMask, options: { regularization?: number } = {}): Tensor {
+  static calibrate(acs: Tensor, sourcePattern: Mask, options: { regularization?: number } = {}): Tensor {
     const { regularization = 0.01 } = options
     const kernelSize = sourcePattern.shape
     if (kernelSize.length !== 3 || kernelSize.some((k) => k % 2 !== 1)) {

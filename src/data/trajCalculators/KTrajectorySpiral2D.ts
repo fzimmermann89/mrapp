@@ -1,5 +1,4 @@
 import { tensor, zeros } from '../../tensor/index.ts'
-import { unsqueezeTensorsLeft } from '../../utils/reshape.ts'
 import { GYROMAGNETIC_RATIO_PROTON } from '../../utils/unitConversion.ts'
 import { KTrajectory } from '../KTrajectory.ts'
 import type { SpatialDimension } from '../SpatialDimension.ts'
@@ -105,7 +104,7 @@ export class KTrajectorySpiral2D extends KTrajectoryCalculator {
     // in the grid units of KTrajectory, not in 1/m
     const radius = tensor(Float32Array.from(tauT, (v) => lam * this.fov * v ** alpha))
     const phase = tensor(Float32Array.from(tauT, (v) => maxAngle * v)).add(k1Idx.mul(this.angle))
-    const [kz, ky, kx] = unsqueezeTensorsLeft([zeros([1]), radius.mul(phase.sin()), radius.mul(phase.cos())], 5)
+    const [kz, ky, kx] = [zeros([1]), radius.mul(phase.sin()), radius.mul(phase.cos())].map((k) => k.unsqueeze(0, 5 - k.rank))
     return KTrajectory.create(kz, ky, kx)
   }
 }

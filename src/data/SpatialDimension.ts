@@ -1,7 +1,6 @@
 import * as t from '../tensor/index.ts'
 import { Tensor } from '../tensor/index.ts'
-import type { DType } from '../tensor/index.ts'
-import type { IndexerSpec } from '../utils/indexing.ts'
+import type { DType, Index } from '../tensor/index.ts'
 import { Dataclass, registerMr2 } from './Dataclass.ts'
 
 /** What a `SpatialDimension` holds for each direction. */
@@ -249,7 +248,7 @@ export class SpatialDimension<T extends Value = number> extends Dataclass {
   }
 
   /** Index the tensors; a `SpatialDimension` of numbers is returned as it is. */
-  override index(...index: IndexerSpec[]): this {
+  override index(...index: Index[]): this {
     if (!this.zyx.every((v) => v instanceof Tensor)) return this
     return super.index(...index)
   }

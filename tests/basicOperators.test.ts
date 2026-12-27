@@ -21,7 +21,7 @@ const {
   RearrangeOp,
   SymmetrizedGradientOp,
 } = m.operators
-const { broadcastRight, broadcastShapesExcept, broadcastedConcatenate, broadcastedRearrange, fillRange, padOrCrop, ravelMultiIndex, rearrange, reduceView, reshapeBroadcasted, slidingWindow, unsqueezeAt } = m.utils
+const { padOrCrop, rearrange, reduceView, slidingWindow } = m
 
 useGPU()
 
@@ -104,34 +104,26 @@ test('rearranging and reshaping', async () => {
 
   // helpers
   const expanded = m.arange(6).reshape([1, 2, 1, 3]).expand([4, 2, 5, 3])
-  const reshaped = reshapeBroadcasted(expanded, [2, 2, 2, 5, 3])
+  const reshaped = expanded.reshape([2, 2, 2, 5, 3])
   assert.deepEqual(reshaped.strides.slice(0, 2), [0, 0])
-  assert.deepEqual(reshapeBroadcasted(expanded, [4, 10, 3]).strides[0], 0)
-  await assertClose(reshapeBroadcasted(expanded, [4, 10, -1]), expanded.reshape([4, 10, 3]))
-  await assertClose(reshaped, expanded.reshape([2, 2, 2, 5, 3]))
+  await assertClose(reshaped.sum([0, 1]), expanded.sum(0).mul(1))
+  const joined = expanded.reshape([4, 10, -1])
+  assert.equal(joined.strides[0], 0)
+  await assertClose(joined.index(3, [5, 7]), [[3, 4, 5], [3, 4, 5]])
+  // a transposed tensor is copied, neighbours in memory are joined and split without a copy
+  assert.equal(expanded.flatten(1, 2).storage === expanded.storage, false)
+  const swapped = m.arange(24).reshape([2, 3, 4]).moveaxis(0, -1)
+  assert.equal(swapped.reshape([12, 2]).storage, swapped.storage)
+  await assertClose(swapped.reshape([2, 6, 2]).index(1, 0), [6, 18])
+  await assertClose(swapped.reshape([3, 8]).index(1), [4, 16, 5, 17, 6, 18, 7, 19])
   assert.deepEqual([...reduceView(expanded).shape], [1, 2, 1, 3])
   assert.deepEqual([...reduceView(expanded, [0]).shape], [1, 2, 5, 3])
-  assert.deepEqual([...unsqueezeAt(y, -2, 2).shape], [2, 2, 4, 1, 1, 6])
-  assert.deepEqual(
-    broadcastRight(m.zeros([1, 2, 3]), m.zeros([1, 2]), m.zeros([2])).map((t) => [...t.shape]),
-    [
-      [2, 2, 3],
-      [2, 2, 3],
-      [2, 2, 3],
-    ],
-  )
+  assert.deepEqual([...reduceView(m.cat([expanded, expanded], 1)).shape], [1, 4, 1, 3])
+  assert.deepEqual([...y.unsqueeze(-2, 2).shape], [2, 2, 4, 1, 1, 6])
   const phases = m.arange(8).reshape([1, 1, 8, 1])
-  const split = broadcastedRearrange(phases, '... (phase k1) k0 -> phase ... k1 k0', { broadcastedShape: [1, 3, 8, 5], sizes: { phase: 2 } })
+  const split = reduceView(phases.expand([1, 3, 8, 5]).rearrange('... (phase k1) k0 -> phase ... k1 k0', { phase: 2 }))
   assert.deepEqual([...split.shape], [2, 1, 1, 4, 1])
   await assertClose(split, phases.reshape([2, 1, 1, 4, 1]))
-  const kept = broadcastedRearrange(phases, '... (phase k1) k0 -> phase ... k1 k0', { broadcastedShape: [1, 3, 8, 5], reduceViews: false, sizes: { phase: 2 } })
-  assert.deepEqual([...kept.shape], [2, 1, 3, 4, 5])
-  assert.deepEqual([...broadcastedConcatenate([expanded, expanded], 1).shape], [1, 4, 1, 3])
-  assert.deepEqual([...broadcastedConcatenate([expanded, expanded], 1, false).shape], [4, 4, 5, 3])
-  assert.deepEqual(broadcastShapesExcept([[2, 1, 3], [4, 1]], -2), [[2, 1, 3], [2, 4, 3]])
-  await assertClose(fillRange([2, 3], -1), m.tensor([0, 1, 2, 0, 1, 2], { shape: [2, 3], dtype: 'int32' }))
-  const flat = ravelMultiIndex([m.tensor([1, 0], { dtype: 'int32' }), m.tensor([2, 3], { dtype: 'int32' })], [2, 4])
-  await assertClose(flat, m.tensor([6, 3], { dtype: 'int32' }))
 })
 
 test('averaging and downsampling', async () => {

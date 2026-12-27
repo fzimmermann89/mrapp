@@ -1,9 +1,31 @@
 /** Rotations and improper rotations of three-dimensional vectors, following `scipy.spatial.transform.Rotation`. */
-import { Generator, Tensor, broadcastShapes, broadcastTensors, cat, cross, det, eigh, einsum, eye, full, item, stack, svd, tensor, tidyAsync, where, zeros, zerosLike } from '../tensor/index.ts'
+import {
+  Generator,
+  Tensor,
+  broadcastShapes,
+  broadcastTensors,
+  cat,
+  cross,
+  det,
+  eigh,
+  einsum,
+  eye,
+  full,
+  item,
+  normalizeDim,
+  normalizeDims,
+  reduceRepeat,
+  reduceView,
+  stack,
+  svd,
+  tensor,
+  tidyAsync,
+  where,
+  zeros,
+  zerosLike,
+} from '../tensor/index.ts'
 import type { Index, Shape, TensorLike } from '../tensor/index.ts'
-import type { Indexer } from '../utils/indexing.ts'
-import { reduceRepeat } from '../utils/reduceRepeat.ts'
-import { broadcastedRearrange, normalizeIndex, normalizeIndices } from '../utils/reshape.ts'
+import type { Indexer } from './Indexer.ts'
 import { registerMr2 } from './Dataclass.ts'
 import { SpatialDimension } from './SpatialDimension.ts'
 
@@ -526,7 +548,7 @@ export class Rotation {
    */
   concatenate(others: Rotation[], dim = 0): this {
     const rotations = [this as Rotation, ...others]
-    const d = normalizeIndex(this.quaternions.rank - 1, dim)
+    const d = normalizeDim(dim, this.quaternions.rank - 1)
     const quaternions = cat(
       rotations.map((r) => r.quaternions),
       d,
@@ -707,7 +729,7 @@ export class Rotation {
 
   /** Rearrange the batch dimensions, broadcast to `broadcastedShape`, with an einops pattern. */
   broadcastedRearrange(pattern: string, broadcastedShape: Shape, sizes: Record<string, number> = {}): this {
-    return this.applyBatch((x) => broadcastedRearrange(x, pattern, { broadcastedShape, reduceViews: true, sizes }))
+    return this.applyBatch((x) => reduceView(x.expand(broadcastedShape).rearrange(pattern, sizes)))
   }
 
   /** The component `axis` of the quaternions, with the batch shape. */
@@ -799,7 +821,7 @@ export class Rotation {
     const { keepdim = false } = options
     const batch = this.shape
     let weights = (options.weights === undefined ? full([], 1, 'float32') : asFloat(options.weights, 'weights')).expand(batch)
-    const dims = options.dims === undefined ? batch.map((_, d) => d) : normalizeIndices(batch.length, options.dims)
+    const dims = normalizeDims(options.dims, batch.length)
     const modalImproper = weights.mul(this.isImproper.cast('float32')).sum(dims, keepdim).gt(weights.sum(dims, keepdim).mul(0.5))
     const batchDims = batch.map((_, d) => d).filter((d) => !dims.includes(d))
     const kept = batchDims.map((d) => batch[d])
@@ -824,7 +846,7 @@ export class Rotation {
   /** Permute the batch dimensions. */
   permute(dims: readonly number[]): Rotation {
     const batchShape = broadcastShapes(this.shape, this.isImproper.shape)
-    const order = dims.map((d) => normalizeIndex(batchShape.length, d))
+    const order = dims.map((d) => normalizeDim(d, batchShape.length))
     return new Rotation(this.quaternions.expand([...batchShape, 4]).permute([...order, batchShape.length]), {
       inversion: this.isImproper.expand(batchShape).permute(order),
       normalize: false,

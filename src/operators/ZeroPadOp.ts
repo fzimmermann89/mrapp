@@ -1,5 +1,5 @@
+import { padOrCrop } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { padOrCrop } from '../utils/padOrCrop.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /**

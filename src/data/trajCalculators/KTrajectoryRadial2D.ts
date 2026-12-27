@@ -1,5 +1,4 @@
 import { zeros } from '../../tensor/index.ts'
-import { unsqueezeTensorsLeft } from '../../utils/reshape.ts'
 import { KTrajectory } from '../KTrajectory.ts'
 import { KTrajectoryCalculator } from './KTrajectoryCalculator.ts'
 import type { TrajectoryArguments } from './KTrajectoryCalculator.ts'
@@ -31,7 +30,7 @@ export class KTrajectoryRadial2D extends KTrajectoryCalculator {
   calculate(args: Pick<TrajectoryArguments, 'nK0' | 'k0Center' | 'k1Idx' | 'reversedReadoutMask'>): Promise<KTrajectory> {
     const radial = this.readout(args.nK0, args.k0Center, args.reversedReadoutMask)
     const angle = args.k1Idx.mul(this.angle)
-    const [kz, ky, kx] = unsqueezeTensorsLeft([zeros([1]), radial.mul(angle.sin()), radial.mul(angle.cos())], 5)
+    const [kz, ky, kx] = [zeros([1]), radial.mul(angle.sin()), radial.mul(angle.cos())].map((k) => k.unsqueeze(0, 5 - k.rank))
     return KTrajectory.create(kz, ky, kx)
   }
 }

@@ -1,6 +1,5 @@
 import { div, sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { SignalModel } from '../SignalModel.ts'
 
 /**
@@ -77,10 +76,10 @@ export class TransientSteadyStateWithPreparation extends SignalModel<[m0: Tensor
    */
   forward(m0: Tensor, t1: Tensor, flipAngle: Tensor): Tensor {
     const ndim = Math.max(m0.rank, t1.rank, flipAngle.rank)
-    const repetitionTime = unsqueezeRight(this.repetitionTime, ndim - this.repetitionTime.rank)
-    const m0ScalingPreparation = unsqueezeRight(this.m0ScalingPreparation, ndim - this.m0ScalingPreparation.rank)
-    const delayAfterPreparation = unsqueezeRight(this.delayAfterPreparation, ndim - this.delayAfterPreparation.rank)
-    const samplingTime = unsqueezeRight(this.samplingTime, ndim - this.samplingTime.rank + 1)
+    const repetitionTime = this.repetitionTime.unsqueeze(-1, ndim - this.repetitionTime.rank)
+    const m0ScalingPreparation = this.m0ScalingPreparation.unsqueeze(-1, ndim - this.m0ScalingPreparation.rank)
+    const delayAfterPreparation = this.delayAfterPreparation.unsqueeze(-1, ndim - this.delayAfterPreparation.rank)
+    const samplingTime = this.samplingTime.unsqueeze(-1, ndim - this.samplingTime.rank + 1)
     const prepared = m0.mul(m0ScalingPreparation)
     const mStart = m0.add(prepared.sub(m0).mul(delayAfterPreparation.div(t1).neg().exp()))
     const lnCosTr = flipAngle.cos().log().div(repetitionTime)

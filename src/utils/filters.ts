@@ -1,5 +1,5 @@
 /** Spatial and temporal filters. */
-import { conv, eye, normalizeDim, padNd, tensor, where } from '../tensor/index.ts'
+import { conv, normalizeDim, padNd, tensor, where } from '../tensor/index.ts'
 import type { PadMode, Tensor } from '../tensor/index.ts'
 
 /** Padding of the filters. */
@@ -103,82 +103,6 @@ export function uniformFilter(x: Tensor, width: number | readonly number[], dims
     return tensor(new Float32Array(clipped).fill(1 / clipped))
   })
   return filterSeparable(x, kernels, axes, padMode, padValue)
-}
-
-/**
- * Oriented cosine filters under an isotropic Gaussian envelope, of shape `(nFilters, ky, kx)`.
- *
- * Filter `i` samples `exp(-(x^2 + y^2) / (2 sigma^2)) cos(2 pi frequency (x cos(theta) + y sin(theta)))` with
- * `theta = i pi / nFilters` on the centred pixel grid. Each filter has zero mean and, if not zero, unit norm.
- *
- * @param nFilters - Number of orientations.
- * @param kernelSize - Size `(ky, kx)` of the filters in pixels.
- * @param sigma - Standard deviation of the envelope in pixels.
- * @param frequency - Frequency of the cosine in cycles per pixel.
- * @throws If `sigma` is not positive and finite.
- */
-export function gaborFilters2d(nFilters: number, kernelSize: readonly [number, number], sigma = 2.0, frequency = 0.25): Tensor {
-  if (!Number.isFinite(sigma) || sigma <= 0) throw new Error('sigma must be positive and finite')
-  const [ky, kx] = kernelSize
-  const filters = new Float32Array(nFilters * ky * kx)
-  for (let i = 0; i < nFilters; i++) {
-    const theta = (i * Math.PI) / nFilters
-    const gabor = Float64Array.from({ length: ky * kx }, (_, p) => {
-      const [y, x] = [Math.floor(p / kx) - (ky - 1) / 2, (p % kx) - (kx - 1) / 2]
-      return Math.exp(-(x * x + y * y) / (2 * sigma ** 2)) * Math.cos(2 * Math.PI * frequency * (x * Math.cos(theta) + y * Math.sin(theta)))
-    })
-    const mean = gabor.reduce((a, b) => a + b, 0) / gabor.length
-    const centred = gabor.map((v) => v - mean)
-    const norm = Math.sqrt(centred.reduce((a, b) => a + b * b, 0))
-    filters.set(
-      centred.map((v) => (norm > 0 ? v / norm : v)),
-      i * ky * kx,
-    )
-  }
-  return tensor(filters, { shape: [nFilters, ky, kx] })
-}
-
-/** Rows of the orthonormal DCT-II matrix of size `n`. */
-function dctRows(n: number): number[][] {
-  return Array.from({ length: n }, (_, k) =>
-    Array.from({ length: n }, (_, m) => Math.sqrt((k === 0 ? 1 : 2) / n) * Math.cos((Math.PI / n) * (m + 0.5) * k)),
-  )
-}
-
-/**
- * Orthonormal discrete cosine transform of type II as a matrix `(n, n)`.
- *
- * The rows are the cosine basis vectors by increasing frequency: `C[k, m] = a_k cos(pi k (m + 1/2) / n)` with
- * `a_0 = n^(-1/2)` and `a_k = (2 / n)^(1/2)` otherwise.
- */
-export const dctMatrix = (n: number): Tensor => tensor(dctRows(n))
-
-/**
- * Separable orthonormal cosine basis of a patch, of shape `(prod(kernelSize), *kernelSize)`.
- *
- * Each filter is the product of one DCT-II row per dimension; the frequency of the last dimension varies fastest.
- */
-export function dctFilters(kernelSize: readonly number[]): Tensor {
-  if (kernelSize.length === 0) throw new Error('kernelSize must contain at least one dimension.')
-  if (kernelSize.some((n) => n <= 0)) throw new Error('All dimensions in kernelSize must be positive.')
-  const filters = kernelSize.map(dctRows).reduce((a, b) => a.flatMap((rowA) => b.map((rowB) => rowA.flatMap((va) => rowB.map((vb) => va * vb)))))
-  return tensor(Float32Array.from(filters.flat()), { shape: [filters.length, ...kernelSize] })
-}
-
-/**
- * Complex Fourier modes of a patch, of shape `(prod(kernelSize), *kernelSize)`.
- *
- * Filter `(k_1, ..., k_d)` is `N^(-1/2) exp(2 pi i sum_j k_j m_j / s_j)` with `N = prod(kernelSize)`, in FFT order
- * of the frequencies with the last dimension varying fastest and without shifting the spatial indices.
- */
-export function fftFilters(kernelSize: readonly number[]): Tensor {
-  const nFilters = kernelSize.reduce((a, b) => a * b, 1)
-  return eye(nFilters, 'complex64')
-    .reshape([nFilters, ...kernelSize])
-    .ifft(
-      kernelSize.map((_, j) => j + 1),
-      'ortho',
-    )
 }
 
 /** An error unless `width` is finite and positive. */

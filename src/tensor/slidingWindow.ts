@@ -1,7 +1,7 @@
 /** Sliding window views of tensors. */
-import { record } from '../tensor/index.ts'
-import type { Tensor } from '../tensor/index.ts'
-import { normalizeIndices } from './reshape.ts'
+import { record } from './tensor.ts'
+import type { Tensor } from './tensor.ts'
+import { normalizeDims } from './views.ts'
 
 /** Options of `slidingWindow` and `slidingWindowAdjoint`. Single numbers hold for all of `dims`. */
 export interface SlidingWindowOptions {
@@ -23,7 +23,7 @@ interface Windows {
 
 /** Dimensions, window shape, stride and dilation as lists of the same length, checked to be positive. */
 function normalize(rank: number, windowShape: number | readonly number[], options: SlidingWindowOptions): Windows {
-  const dims = options.dims === undefined ? Array.from({ length: rank }, (_, d) => d) : normalizeIndices(rank, options.dims)
+  const dims = normalizeDims(options.dims, rank)
   const each = (value: number | readonly number[]): number[] => (typeof value === 'number' ? dims.map(() => value) : [...value])
   const window = each(windowShape)
   const stride = options.stride === null ? window : each(options.stride ?? 1)

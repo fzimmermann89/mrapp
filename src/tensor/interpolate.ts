@@ -1,7 +1,10 @@
 /** Interpolation of data tensors. */
 import { defineKernels, kernelHead, perDevice, run } from '../backend/device.ts'
-import { MAX_RANK, META_INPUTS, SparseMatrix, Tensor, isComplex, keep, stridedMeta, stridedPositions, tensor, where } from '../tensor/index.ts'
-import { normalizeIndices } from './reshape.ts'
+import { isComplex } from './dtype.ts'
+import { META_INPUTS, stridedMeta, stridedPositions, where } from './map.ts'
+import { SparseMatrix } from './sparse.ts'
+import { MAX_RANK, Tensor, keep, tensor } from './tensor.ts'
+import { normalizeDims } from './views.ts'
 
 /** Index of the parameters of the kernel in its meta buffer. */
 const EXTRA = META_INPUTS + MAX_RANK + 1
@@ -160,7 +163,7 @@ export function interpolate(
   options: { alignCorners?: boolean } = {},
 ): Tensor {
   if (dims.length !== size.length) throw new Error('Must provide matching length size and dim arguments.')
-  const normalized = normalizeIndices(x.rank, dims)
+  const normalized = normalizeDims(dims, x.rank)
   if (normalized.every((d, k) => x.shape[d] === size[k])) return x
   if (options.alignCorners !== undefined && mode !== 'linear' && mode !== 'cubic') {
     throw new Error("alignCorners is only supported for 'linear' and 'cubic' modes.")
@@ -174,22 +177,4 @@ export function interpolate(
     if (result.shape[d] !== size[k]) result = resizeMatrix(mode, result.shape[d], size[k], options.alignCorners ?? false).matvec(result, d)
   })
   return result
-}
-
-/**
- * Apply a function on a low-resolution version of a tensor and return the upsampled result.
- *
- * @param fn - Function to be applied on the low-resolution version of a tensor. It has to keep the sizes of `dims`.
- * @param size - Low-resolution sizes of the dimensions `dims`.
- * @param dims - Low-resolution dimensions. Must have the same length as `size`.
- * @returns Function which downsamples its argument by linear interpolation, applies `fn` and upsamples the result to
- *   the original size.
- */
-export function applyLowres(fn: (x: Tensor) => Tensor, size: readonly number[], dims: readonly number[]): (x: Tensor) => Tensor {
-  return (x) =>
-    interpolate(
-      fn(interpolate(x, size, dims)),
-      dims.map((d) => x.shape.at(d)!),
-      dims,
-    )
 }

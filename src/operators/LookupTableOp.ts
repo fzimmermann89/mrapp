@@ -1,5 +1,4 @@
-import { Tensor, broadcastTensors, linspace, meshgrid, ones, stack, tensor } from '../tensor/index.ts'
-import { normalizeIndex, unsqueezeRight } from '../utils/reshape.ts'
+import { Tensor, broadcastTensors, linspace, meshgrid, normalizeDim, ones, stack, tensor } from '../tensor/index.ts'
 import { asFunction } from './DictionaryMatchOp.ts'
 import type { GeneratingFunction } from './DictionaryMatchOp.ts'
 import { Operator } from './Operator.ts'
@@ -50,7 +49,7 @@ export class LookupTableOp extends Operator<Tensor[]> {
     this.ranges = parameterRanges
     const nLookup = parameterRanges.length
     const index = options.indexOfScalingParameter ?? null
-    this.scalingPosition = index === null ? null : normalizeIndex(nLookup + 1, index)
+    this.scalingPosition = index === null ? null : normalizeDim(index, nLookup + 1)
     const gridSizes = parameterRanges.map(([, , steps]) => steps)
     this.gridAxes = parameterRanges.map(([minimum, maximum, steps]) => linspace(minimum, maximum, steps))
     const functionArgs = meshgrid(...this.gridAxes)
@@ -109,11 +108,11 @@ export class LookupTableOp extends Operator<Tensor[]> {
     corners = corners.reshape([cell.size, ...queries.map(() => 2), ...this.valueShape])
     for (const { weight } of brackets) {
       const [lower, upper] = [corners.select(1, 0), corners.select(1, 1)]
-      corners = lower.add(unsqueezeRight(weight, lower.rank - 1).mul(upper.sub(lower)))
+      corners = lower.add(weight.unsqueeze(-1, lower.rank - 1).mul(upper.sub(lower)))
     }
     if (this.scalingPosition !== null) {
       const scale = broadcast[this.scalingPosition].reshape([-1])
-      corners = unsqueezeRight(scale, this.valueShape.length).mul(corners)
+      corners = scale.unsqueeze(-1, this.valueShape.length).mul(corners)
     }
     const result = corners.reshape([...batchShape, ...this.valueShape])
     const valueDims = this.valueShape.map((_, k) => k)

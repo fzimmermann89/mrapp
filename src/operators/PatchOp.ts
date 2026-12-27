@@ -1,5 +1,5 @@
+import { slidingWindow, slidingWindowAdjoint } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { slidingWindow, slidingWindowAdjoint } from '../utils/slidingWindow.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /** Options of `PatchOp`. */

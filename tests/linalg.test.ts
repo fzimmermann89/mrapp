@@ -85,7 +85,6 @@ test('svd, pinv, rank and matrix norms match torch', async () => {
     await assertOrthonormal(vh.adjoint())
     await assertOrthonormal(u)
     await assertClose(m.svdvals(a), s)
-    await assertClose(m.matrixRank(a), ref[`svd_${name}_rank`])
     const norms = [m.matrixNorm(a), m.matrixNorm(a, 2), m.matrixNorm(a, 'nuc')]
     await assertClose(m.stack(norms), ref[`svd_${name}_norms`], 1e-5, 1e-5)
     if (ref[`svd_${name}_pinv`]) await assertClose(m.pinv(a), ref[`svd_${name}_pinv`], 1e-4, 2e-5)
@@ -158,14 +157,13 @@ test('solve, inv, det, cholesky, triangular solve, lstsq and qr match torch', as
   }
 })
 
-test('matrixExp, cross, kron and diagonals', async () => {
+test('matrixExp, cross and diagonals', async () => {
   const ref = loadFixture('linalg')
   await assertClose(m.matrixExp(ref.e), ref.exp, 1e-4, 1e-5)
   await assertClose(m.matrixExp(ref.e_large), ref.exp_large, 1e-4, 1e-5)
   await assertClose(m.matrixExp(m.zeros([2, 3, 3])), m.eye(3).expand([2, 3, 3]))
   await assertClose(m.cross(ref.u, ref.v), ref.cross)
   await assertClose(m.cross(ref.u.transpose(), ref.v.transpose(), -2), ref.cross.transpose())
-  await assertClose(m.kron(ref.k1, ref.k2), ref.kron)
   const x = m.arange(12).reshape([2, 2, 3])
   await assertClose(m.diagonal(x), [[0, 4], [6, 10]])
   await assertClose(m.diagEmbed(m.diagonal(x)), [[[0, 0], [0, 4]], [[6, 0], [0, 10]]])

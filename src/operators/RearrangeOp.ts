@@ -1,5 +1,4 @@
 import type { Tensor } from '../tensor/index.ts'
-import { rearrange } from '../utils/rearrange.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /**
@@ -38,7 +37,7 @@ export class RearrangeOp extends LinearOperator {
    * @returns The rearranged tensor, in the layout of the right side of the pattern.
    */
   forward(x: Tensor): Tensor {
-    return rearrange(x, this.forwardPattern, this.additionalInfo)
+    return x.rearrange(this.forwardPattern, this.additionalInfo)
   }
 
   /**
@@ -48,6 +47,6 @@ export class RearrangeOp extends LinearOperator {
    * @returns The tensor in the layout of the left side of the pattern.
    */
   adjoint(y: Tensor): Tensor {
-    return rearrange(y, this.adjointPattern, this.additionalInfo)
+    return y.rearrange(this.adjointPattern, this.additionalInfo)
   }
 }

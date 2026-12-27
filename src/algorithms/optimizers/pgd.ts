@@ -2,9 +2,8 @@ import type { ProximableFunctional } from '../../operators/Functional.ts'
 import { outputLike, outputs } from '../../operators/Operator.ts'
 import type { Output } from '../../operators/Operator.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
-import { tidy, valueAndGrad } from '../../tensor/index.ts'
+import { tidy, valueAndGrad, vdot } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { dot } from '../../utils/dot.ts'
 import type { OptimizerStatus } from './OptimizerStatus.ts'
 import { evaluate } from './parameters.ts'
 import type { Objective } from './parameters.ts'
@@ -104,7 +103,7 @@ export async function pgd<T extends Output>(
       if (!backtracking) break
       const accepted = tidy(() => {
         const difference = x.map((xi, k) => xi.sub(y[k]))
-        const quadraticApproximation = fY.add(dot(difference, difference).real().div(2 * step)).add(dot(gradient, difference).real())
+        const quadraticApproximation = fY.add(vdot(difference, difference).real().div(2 * step)).add(vdot(gradient, difference).real())
         // allow for rounding errors, but do not accept infinite values
         const fX = evaluate(f, x)
         return fX.isFinite().logicalAnd(fX.le(quadraticApproximation.add(fX.abs().maximum(fY.abs()).mul(10 * 1.2e-7))))

@@ -1,6 +1,5 @@
 /** Slice profiles and slice-selective RF pulse templates. */
-import { Tensor, linspace, tensor, zerosLike } from '../tensor/index.ts'
-import { interp } from './interpolate.ts'
+import { Tensor, interp, linspace, tensor, zerosLike } from '../tensor/index.ts'
 import { GYROMAGNETIC_RATIO_PROTON } from './unitConversion.ts'
 
 /** Base class for slice profiles. */

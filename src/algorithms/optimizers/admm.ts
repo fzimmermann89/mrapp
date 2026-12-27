@@ -4,8 +4,7 @@ import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { outputLike, outputs } from '../../operators/Operator.ts'
 import type { Output } from '../../operators/Operator.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
-import { Tensor, isComplex, item, step, tidy, zeros } from '../../tensor/index.ts'
-import { dot } from '../../utils/dot.ts'
+import { Tensor, isComplex, item, step, tidy, vdot, zeros } from '../../tensor/index.ts'
 import { cg } from './cg.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
@@ -105,7 +104,7 @@ export interface ADMML2Options {
 type Functional = ProximableFunctionalSeparableSum | ProximableFunctional
 
 /** Squared L2 norm of a list of tensors. */
-const normSquared = (values: Tensor[]): Tensor => dot(values, values).real()
+const normSquared = (values: Tensor[]): Tensor => vdot(values, values).real()
 /** `f` as a separable sum. */
 const separableSum = (f: Functional): ProximableFunctionalSeparableSum => (f instanceof ProximableFunctionalSeparableSum ? f : new ProximableFunctionalSeparableSum(f))
 /** `op` as an operator matrix; a single operator becomes a 1 x 1 matrix. */

@@ -1,9 +1,10 @@
 /** Views, indexing, creation and joining of tensors. */
 import { kernelHead, perDevice, run } from '../backend/device.ts'
-import { promote, toComplex, wgslCast, wgslType } from './dtype.ts'
+import { isFloating, promote, toComplex, wgslCast, wgslType } from './dtype.ts'
 import type { DType, Scalar } from './dtype.ts'
+import { indexSelect } from './gather.ts'
 import { META_INPUTS, broadcastShapes, broadcastStrides, cast, contiguous, copy, stridedMeta, stridedPositions } from './map.ts'
-import { MAX_RANK, Tensor, contiguousStrides, keep, record, sizeOf, tensor } from './tensor.ts'
+import { MAX_RANK, Tensor, contiguousStrides, keep, record, sizeOf, tensor, tidy } from './tensor.ts'
 import type { Operand, Shape } from './tensor.ts'
 
 /**
@@ -17,6 +18,19 @@ export function normalizeDim(dim: number, rank: number): number {
   const d = dim < 0 ? dim + rank : dim
   if (d < 0 || d >= rank) throw new Error(`Dimension ${dim} is out of range for ${rank} dimensions`)
   return d
+}
+
+/**
+ * Normalize one or more dimension indices with `normalizeDim`.
+ *
+ * @param dims - One or more dimensions, by default all.
+ * @param rank - Number of dimensions.
+ * @throws If a dimension is out of range or repeated.
+ */
+export function normalizeDims(dims: number | readonly number[] | undefined, rank: number): number[] {
+  const normalized = dims === undefined ? Array.from({ length: rank }, (_, d) => d) : [dims].flat().map((d) => normalizeDim(d, rank))
+  if (new Set(normalized).size !== normalized.length) throw new Error(`Dimensions must be unique, got [${normalized}]`)
+  return normalized
 }
 
 /**
@@ -159,11 +173,57 @@ export function eye(n: number, dtype: DType = 'float32'): Tensor {
   return cast(tensor(data, { shape: [n, n] }), dtype)
 }
 
+/** Strides that view `x` in the shape `target`, if that is possible without a copy. */
+function viewStrides(x: Tensor, target: Shape): number[] | undefined {
+  if (x.isContiguous || x.size === 0) return contiguousStrides(target)
+  const old = x.shape.flatMap((n, d) => (n === 1 ? [] : [[n, x.strides[d]]]))
+  const strides = target.map(() => 0)
+  let dim = target.length - 1
+  while (old.length) {
+    // join neighbouring dimensions that continue each other in memory
+    let [count, stride] = old.pop()!
+    while (old.length && old.at(-1)![1] === count * stride) count *= old.pop()![0]
+    // and split them into dimensions of the target
+    for (; count > 1; dim--) {
+      if (count % target[dim]) return undefined
+      if (target[dim] === 1) continue
+      strides[dim] = stride
+      stride *= target[dim]
+      count /= target[dim]
+    }
+  }
+  return strides
+}
+
+/**
+ * For each dimension of the old shape, whether it can be collapsed to a singleton before reshaping.
+ *
+ * Dimensions of both shapes are grouped from the right into the smallest groups with the same number of
+ * elements. A group whose old dimensions all have stride zero stays broadcast.
+ */
+function collapsible(oldShape: Shape, newShape: Shape, oldStrides: readonly number[]): boolean[] {
+  const collapse: boolean[] = []
+  let [pointerOld, pointerNew] = [oldShape.length - 1, newShape.length - 1]
+  while (pointerOld >= 0) {
+    let [productNew, productOld] = [1, 1]
+    const group: number[] = []
+    while (productOld !== productNew || !group.length) {
+      if (productOld <= productNew) {
+        productOld *= oldShape[pointerOld]
+        group.push(pointerOld--)
+      } else productNew *= newShape[pointerNew--]
+    }
+    const broadcasted = group.every((d) => oldShape[d] === 1 || oldStrides[d] === 0)
+    collapse.push(...group.map(() => broadcasted))
+  }
+  return collapse.reverse()
+}
+
 /**
  * Same elements, in C order, in a new shape, as `torch.reshape`.
  *
- * A view if the tensor is contiguous or if only dimensions of size one are added or removed, a copy otherwise.
- * Differentiable.
+ * A view if possible. Otherwise the elements are copied, but broadcast dimensions stay broadcast unless they are joined
+ * with others. Differentiable.
  *
  * @param x - Tensor to reshape.
  * @param shape - New shape. One entry may be -1 and is inferred from the number of elements.
@@ -175,18 +235,16 @@ export function reshape(x: Tensor, shape: Shape): Tensor {
   if (sizeOf(target) !== x.size || target.some((n) => !Number.isInteger(n) || n < 0)) {
     throw new Error(`Cannot reshape [${x.shape}] to [${shape}]`)
   }
-  // adding and removing dimensions of size one needs no copy, whatever the strides are
-  const notOne = (n: number): boolean => n !== 1
-  const kept = x.strides.filter((_, d) => notOne(x.shape[d]))
-  let dense = x
-  let strides = target.map((n) => (notOne(n) ? kept.shift()! : 0))
-  if (`${target.filter(notOne)}` !== `${x.shape.filter(notOne)}`) {
-    dense = contiguous(x)
-    strides = contiguousStrides(target)
+  let source = x
+  let strides = viewStrides(x, target)
+  if (!strides) {
+    const collapse = collapsible(x.shape, target, x.strides)
+    source = expand(contiguous(index(x, ...collapse.map((c): Index => (c ? [0, 1] : null)))), x.shape)
+    strides = viewStrides(source, target)!
   }
-  const out = dense.view(target, strides, dense.offset)
+  const out = source.view(target, strides, source.offset)
   // the host copy is in the order of the memory, which a copy changes
-  if (dense === x) out.host = x.host
+  if (source === x) out.host = x.host
   return record(out, [x], (g) => [reshape(g, x.shape)], [])
 }
 
@@ -244,8 +302,8 @@ export function permute(x: Tensor, dims: readonly number[]): Tensor {
  * @param destination - Position of each of them in the result.
  */
 export function moveaxis(x: Tensor, source: number | number[], destination: number | number[]): Tensor {
-  const from = [source].flat().map((d) => normalizeDim(d, x.rank))
-  const to = [destination].flat().map((d) => normalizeDim(d, x.rank))
+  const from = normalizeDims(source, x.rank)
+  const to = normalizeDims(destination, x.rank)
   const rest = x.shape.map((_, d) => d).filter((d) => !from.includes(d))
   const order = new Array<number>(x.rank)
   to.forEach((d, k) => (order[d] = from[k]))
@@ -297,11 +355,84 @@ export function broadcastTensors(...tensors: Tensor[]): Tensor[] {
   return tensors.map((x) => expand(x, shape))
 }
 
-/** Insert a dimension of size one at position `dim` of the result, as a view. `-1` appends it. */
-export function unsqueeze(x: Tensor, dim: number): Tensor {
+/**
+ * Insert `n` dimensions of size one, as a view. `(1, 2, 3)` with `dim = 2` and `n = 2` becomes `(1, 2, 1, 1, 3)`.
+ *
+ * @param x - Tensor to unsqueeze.
+ * @param dim - Position of the first new dimension in the result if `n` is one. `-1` appends the dimensions, 0 puts
+ *   them in front.
+ * @param n - Number of dimensions. Nothing is inserted if it is not positive.
+ */
+export function unsqueeze(x: Tensor, dim: number, n = 1): Tensor {
+  if (n <= 0) return x
   const d = normalizeDim(dim, x.rank + 1)
-  const out = x.view(x.shape.toSpliced(d, 0, 1), x.strides.toSpliced(d, 0, 0), x.offset)
-  return record(out, [x], (g) => [reshape(g, x.shape)], [])
+  const inserted = new Array<number>(n).fill(1)
+  return reshape(x, x.shape.toSpliced(d, 0, ...inserted))
+}
+
+/**
+ * Append dimensions of size one until all tensors have the same number of dimensions, as views.
+ *
+ * @param tensors - Tensors to unsqueeze.
+ * @param ndim - Smallest number of dimensions of the results.
+ */
+export function unsqueezeTensorsRight(tensors: Tensor[], ndim = 0): Tensor[] {
+  const rank = Math.max(ndim, ...tensors.map((x) => x.rank))
+  return tensors.map((x) => unsqueeze(x, -1, rank - x.rank))
+}
+
+/**
+ * Reduce expanded dimensions in a view to singletons.
+ *
+ * Reduce either all or specific dimensions to a singleton if they point to the same memory address, i.e. have a stride
+ * of zero. This undoes `expand`.
+ *
+ * @param x - Input tensor.
+ * @param dims - Dimensions that are considered, by default all.
+ * @returns A view of `x` with the same number of dimensions.
+ */
+export function reduceView(x: Tensor, dims?: number | readonly number[]): Tensor {
+  const reduced = normalizeDims(dims, x.rank)
+  return index(x, ...x.shape.map((_, d): Index => (x.strides[d] === 0 && reduced.includes(d) ? [0, 1] : null)))
+}
+
+/**
+ * Replace dimensions along which all values are equal by singletons.
+ *
+ * Values count as equal if they differ by at most `tol`, for complex tensors in real and imaginary part; integers and
+ * booleans are compared exactly. The values have to be read back to decide, so unlike the Python function this is
+ * asynchronous. Returns a copy if dimensions were reduced, as a view would keep the memory of `x` alive, and a view if
+ * nothing was reduced or broadcasted dimensions remain.
+ *
+ * @param x - Input tensor.
+ * @param tol - Tolerance.
+ * @param dims - Dimensions to try to reduce to singletons. By default all.
+ * @returns A tensor that broadcasts to `x`, with the same number of dimensions.
+ */
+export async function reduceRepeat(x: Tensor, tol = 1e-6, dims?: readonly number[]): Promise<Tensor> {
+  const candidates = normalizeDims(dims, x.rank)
+  const singleton = x.shape.map((n, d) => candidates.includes(d) && (n === 1 || x.strides[d] === 0))
+  const undecided = candidates.filter((d) => !singleton[d])
+  if (undecided.length && x.size) {
+    const repeats = tidy(() => {
+      // the comparison does not need gradients
+      let values = x.detach()
+      if (x.dtype === 'complex64') values = values.viewAsReal()
+      if (x.dtype === 'bool') values = values.cast('int32')
+      // if the distance between maximum and minimum is at most the tolerance, all values are the same
+      const close = (high: Tensor, low: Tensor): Tensor => (isFloating(values.dtype) ? high.sub(low).le(tol) : high.eq(low))
+      return stack(undecided.map((d) => close(values.max(d), values.min(d)).all()))
+    })
+    const constant = await repeats.data()
+    repeats.dispose()
+    undecided.forEach((d, k) => (singleton[d] = constant[k] !== 0))
+  }
+  return tidy(() => {
+    const reduced = x.index(...singleton.map((s): Index => (s ? [0, 1] : null)))
+    const broadcasted = reduced.shape.some((n, d) => n > 1 && reduced.strides[d] === 0)
+    if (broadcasted || reduced.size === x.size) return reduced
+    return reduced.copy()
+  })
 }
 
 /**
@@ -311,7 +442,7 @@ export function unsqueeze(x: Tensor, dim: number): Tensor {
  * @param dim - Dimensions to remove if they have size one; others are left. By default all dimensions.
  */
 export function squeeze(x: Tensor, dim?: number | number[]): Tensor {
-  const dims = dim === undefined ? x.shape.map((_, d) => d) : [dim].flat().map((d) => normalizeDim(d, x.rank))
+  const dims = normalizeDims(dim, x.rank)
   const keep = x.shape.map((n, d) => !(dims.includes(d) && n === 1))
   const out = x.view(
     x.shape.filter((_, d) => keep[d]),
@@ -323,7 +454,7 @@ export function squeeze(x: Tensor, dim?: number | number[]): Tensor {
 
 /** Reverse the order of elements along `dims`. Unlike `torch.flip` this is a view, with negative strides. */
 export function flip(x: Tensor, dims: number | number[]): Tensor {
-  const flipped = [dims].flat().map((d) => normalizeDim(d, x.rank))
+  const flipped = normalizeDims(dims, x.rank)
   let offset = x.offset
   const strides = x.strides.map((s, d) => {
     if (!flipped.includes(d)) return s
@@ -339,26 +470,112 @@ export function flip(x: Tensor, dims: number | number[]): Tensor {
  * step may be negative.
  */
 export type Slice = readonly [start?: number | null, stop?: number | null, step?: number | null]
+/** A boolean mask on the host, see `hostMask`. */
+export interface Mask {
+  /** The values in C order. Non-zero values select. */
+  mask: ArrayLike<number | boolean>
+  /** Shape of the mask. It covers as many dimensions of the indexed tensor as it has entries. */
+  shape: Shape
+}
+
+/** Integer positions along a dimension on the host. Negative positions count from the end. */
+export interface Positions {
+  /** The positions in C order. */
+  values: Int32Array
+  /** Shape of the positions. */
+  shape: Shape
+}
+
 /**
- * Index of one dimension: an element (which removes the dimension), a slice, everything (`null`), a new dimension of
- * size one (`'new'`), or an ellipsis (`'...'`) for all dimensions that are not indexed.
+ * Index of one dimension:
+ * - an element, which removes the dimension,
+ * - a slice, or everything (`null`),
+ * - a new dimension of size one (`'new'`), or an ellipsis (`'...'`) for all dimensions that are not indexed,
+ * - integer positions: an `Int32Array`, `Positions` or an `int32` tensor created from host data,
+ * - a boolean mask over one or more dimensions. Its dimensions of size one select everything.
  */
-export type Index = number | Slice | null | 'new' | '...'
+export type Index = number | Slice | null | 'new' | '...' | Int32Array | Positions | Tensor | Mask
+
+/** Entry of an index after `expandIndex`. */
+export type ExpandedIndex = number | Slice | null | 'new' | Positions
+
+/** Positions to select along dimension `dim` of a view. */
+interface Pick extends Positions {
+  dim: number
+}
+
+/** Whether an index is a boolean mask. */
+const isMask = (spec: Index): spec is Mask => typeof spec === 'object' && spec !== null && 'mask' in spec
+/** Whether an index consists of positions with a shape. */
+export const isPositions = (spec: unknown): spec is Positions => typeof spec === 'object' && spec !== null && 'values' in spec && 'shape' in spec && !(spec instanceof Tensor)
+
+/**
+ * Read a boolean tensor back so that it can be used as a mask in an index. The number of selected elements depends on
+ * the values, which therefore have to be known on the host.
+ *
+ * @param mask - Boolean tensor, or any tensor whose non-zero elements select.
+ */
+export async function hostMask(mask: Tensor): Promise<Mask> {
+  return { mask: await mask.cast('int32').data(), shape: mask.shape }
+}
+
+/** Positions of the non-zero elements of a mask, one entry per dimension, `null` for dimensions of size one. */
+function nonzero({ mask, shape }: Mask): (Positions | null)[] {
+  const hits = Array.from({ length: sizeOf(shape) }, (_, i) => i).filter((i) => Boolean(mask[i]))
+  const strides = contiguousStrides(shape)
+  return shape.map((n, d) => (n === 1 ? null : { values: Int32Array.from(hits, (i) => Math.floor(i / strides[d]) % n), shape: [hits.length] }))
+}
+
+/**
+ * Write an index with one entry for each dimension of `shape`, besides those for new dimensions: the ellipsis is
+ * replaced, masks become positions, and negative elements and positions count from the start.
+ *
+ * @throws If there are more indices than dimensions, more than one ellipsis, an element or position out of range, a mask
+ *   of the wrong shape or a tensor of positions that was not created from host data.
+ */
+export function expandIndex(specs: readonly Index[], shape: Shape): ExpandedIndex[] {
+  const consumed = specs.reduce((count: number, s) => count + (s === 'new' || s === '...' ? 0 : isMask(s) ? s.shape.length : 1), 0)
+  if (consumed > shape.length) throw new Error(`Too many indices for shape [${shape}]`)
+  const dots = specs.indexOf('...')
+  if (dots !== specs.lastIndexOf('...')) throw new Error('Only one ellipsis is allowed')
+  const full = new Array<Index>(shape.length - consumed).fill(null)
+  const all = dots < 0 ? [...specs, ...full] : specs.toSpliced(dots, 1, ...full)
+  let d = 0
+  const wrap = (i: number): number => {
+    if (i < -shape[d] || i >= shape[d]) throw new Error(`Index ${i} is out of range for size ${shape[d]} of dimension ${d}`)
+    return i < 0 ? i + shape[d] : i
+  }
+  return all.flatMap((spec): ExpandedIndex[] => {
+    if (spec === 'new') return [spec]
+    if (isMask(spec)) {
+      if (spec.shape.some((n, k) => n !== 1 && n !== shape[d + k])) throw new Error(`Mask of shape [${spec.shape}] does not fit [${shape}] at dimension ${d}`)
+      d += spec.shape.length
+      return nonzero(spec)
+    }
+    let expanded = spec as ExpandedIndex
+    if (typeof spec === 'number') expanded = wrap(spec)
+    else if (isPositions(spec)) expanded = { values: spec.values.map(wrap), shape: spec.shape }
+    else if (spec instanceof Int32Array) expanded = { values: spec.map(wrap), shape: [spec.length] }
+    else if (spec instanceof Tensor) {
+      if (!spec.host) throw new Error('Index tensors have to be int32 and created from host data. Convert boolean masks with hostMask.')
+      expanded = { values: spec.host.map(wrap), shape: spec.shape }
+    }
+    d++
+    return [expanded]
+  })
+}
 
 /** A view of `x`, and for each dimension of `x` the first element, the step, the count and the dimension of the view or -1. */
-function resolve(specs: readonly Index[], x: Tensor): { shape: number[]; strides: number[]; offset: number; ranges: number[][] } {
-  const consumed = specs.filter((s) => s !== 'new' && s !== '...').length
-  if (consumed > x.rank) throw new Error(`Too many indices for shape [${x.shape}]`)
-  const dots = specs.indexOf('...')
-  const full: Index[] = new Array(x.rank - consumed).fill(null)
-  const all = dots < 0 ? [...specs, ...full] : [...specs.slice(0, dots), ...full, ...specs.slice(dots + 1)]
+function resolve(specs: readonly Index[], x: Tensor): { shape: number[]; strides: number[]; offset: number; ranges: number[][]; picks: Pick[] } {
+  const picks: Pick[] = []
   const shape: number[] = []
   const strides: number[] = []
   const ranges: number[][] = []
   let offset = x.offset
   let d = 0
-  for (const spec of all) {
-    if (spec === '...') throw new Error('Only one ellipsis is allowed')
+  for (const entry of expandIndex(specs, x.shape)) {
+    const spec = isPositions(entry) ? null : entry
+    if (isPositions(entry)) picks.push({ ...entry, dim: shape.length })
     if (spec === 'new') {
       shape.push(1)
       strides.push(0)
@@ -367,10 +584,8 @@ function resolve(specs: readonly Index[], x: Tensor): { shape: number[]; strides
     const n = x.shape[d]
     const stride = x.strides[d++]
     if (typeof spec === 'number') {
-      const i = spec < 0 ? spec + n : spec
-      if (i < 0 || i >= n) throw new Error(`Index ${spec} is out of range for size ${n}`)
-      offset += i * stride
-      ranges.push([i, 1, 1, -1])
+      offset += spec * stride
+      ranges.push([spec, 1, 1, -1])
       continue
     }
     const step = spec?.[2] ?? 1
@@ -387,26 +602,42 @@ function resolve(specs: readonly Index[], x: Tensor): { shape: number[]; strides
     strides.push(stride * step)
     offset += start * stride
   }
-  return { shape, strides, offset, ranges }
+  return { shape, strides, offset, ranges, picks }
 }
 
 /**
- * Basic indexing, as a view.
+ * Indexing as in PyTorch: `index(x, '...', 0, [1, 5])` is `x[..., 0, 1:5]` in Python. Differentiable.
  *
- * `index(x, '...', 0, [1, 5])` is `x[..., 0, 1:5]` in Python. Dimensions without a spec are taken whole.
- * Differentiable; the adjoint is `embed`.
+ * Elements and slices give a view. Positions select elements, as a copy: those of one dimension replace it by the
+ * dimensions of the positions. Positions along several dimensions are paired and broadcast against single positions.
+ * The dimensions of the pairs are at the place of the indexed dimensions if these are neighbours, and in front
+ * otherwise.
  *
  * @param x - Tensor to index.
- * @param specs - One index per dimension, in order. See `Index`.
- * @throws If there are more indices than dimensions, more than one ellipsis, an element out of range or a step of zero.
+ * @param specs - One index per dimension, in order. See `Index`. Dimensions without one are taken whole.
+ * @throws If the index does not fit the shape, see `expandIndex`, if a step is zero, or if the numbers of paired
+ *   positions differ.
  */
 export function index(x: Tensor, ...specs: Index[]): Tensor {
-  const { shape, strides, offset } = resolve(specs, x)
-  return record(x.view(shape, strides, offset), [x], (g) => [embed(g, x.shape, ...specs)], [])
+  const { shape, strides, offset, picks } = resolve(specs, x)
+  const view = record(x.view(shape, strides, offset), [x], (g) => [embed(g, x.shape, ...specs)], [])
+  if (!picks.length) return view
+  if (picks.length === 1) return indexSelect(view, picks[0].dim, tensor(picks[0].values, { shape: picks[0].shape }))
+  const paired = picks.find((pick) => pick.values.length !== 1) ?? picks[0]
+  if (picks.some(({ values }) => values.length !== 1 && values.length !== paired.values.length)) {
+    throw new Error(`Positions of shapes ${picks.map((pick) => `[${pick.shape}]`).join(', ')} cannot be paired`)
+  }
+  const dims = picks.map((pick) => pick.dim)
+  const joined = flatten(moveaxis(view, dims, dims.map((_, k) => k)), 0, dims.length - 1)
+  const flat = paired.values.map((_, i) => picks.reduce((position, { values, dim }) => position * shape[dim] + values[values.length === 1 ? 0 : i], 0))
+  const picked = indexSelect(joined, 0, tensor(flat, { shape: paired.shape }))
+  const front = paired.shape.map((_, k) => k)
+  return dims.every((d, k) => d === dims[0] + k) ? moveaxis(picked, front, front.map((k) => k + dims[0])) : picked
 }
 
 /**
- * Zeros of `shape` with `value` written to the elements selected by `specs`. Adjoint of `index`.
+ * Zeros of `shape` with `value` written to the elements selected by `specs`. Adjoint of `index` for elements and slices.
+ * Dimensions indexed by positions or masks are taken whole.
  *
  * @param value - Values, which broadcast to the shape of the selection.
  * @param shape - Shape of the result.
@@ -455,7 +686,8 @@ export const unbind = (x: Tensor, dim = 0): Tensor[] =>
   Array.from({ length: x.shape[normalizeDim(dim, x.rank)] }, (_, i) => select(x, dim, i))
 
 /**
- * Join tensors along the existing dimension `dim`, as `torch.cat`.
+ * Join tensors along the existing dimension `dim`, as `torch.cat`. Dimensions that are broadcast in all tensors stay
+ * broadcast.
  *
  * @param tensors - Tensors with the same shape in all dimensions but `dim`. Their dtypes are promoted.
  * @param dim - Dimension to join along.
@@ -464,6 +696,14 @@ export const unbind = (x: Tensor, dim = 0): Tensor[] =>
 export function cat(tensors: Tensor[], dim = 0): Tensor {
   if (tensors.length === 1) return tensors[0]
   const d = normalizeDim(dim, tensors[0].rank)
+  const shared = tensors[0].shape.map((n, k) => n > 1 && k !== d && tensors.every((x) => x.strides[k] === 0))
+  if (shared.includes(true)) {
+    const joined = cat(
+      tensors.map((x) => index(x, ...shared.map((s): Index => (s ? [0, 1] : null)))),
+      d,
+    )
+    return expand(joined, tensors[0].shape.with(d, joined.shape[d]))
+  }
   const sizes = tensors.map((x) => x.shape[d])
   let end = 0
   const starts = sizes.map((size) => (end += size) - size)

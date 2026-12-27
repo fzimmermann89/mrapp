@@ -1,6 +1,5 @@
+import { normalizeDims, interpolate, resizeMatrix } from '../tensor/index.ts'
 import type { Tensor } from '../tensor/index.ts'
-import { interpolate, resizeMatrix } from '../utils/interpolate.ts'
-import { normalizeIndices } from '../utils/reshape.ts'
 import { LinearOperator } from './LinearOperator.ts'
 
 /**
@@ -49,7 +48,7 @@ export class DownSamplingOp extends LinearOperator {
    * @throws If the shape of `x` along `dim` is not `domainShape`.
    */
   forward(x: Tensor): Tensor {
-    const dim = normalizeIndices(x.rank, this.dim)
+    const dim = normalizeDims(this.dim, x.rank)
     dim.forEach((d, k) => {
       if (x.shape[d] !== this.domainShape[k]) throw new Error(`Expected domain size ${this.domainShape[k]} along dimension ${d}, got ${x.shape[d]}.`)
     })
@@ -65,7 +64,7 @@ export class DownSamplingOp extends LinearOperator {
    * @throws If the shape of `x` along `dim` is not `rangeShape`.
    */
   adjoint(x: Tensor): Tensor {
-    const dim = normalizeIndices(x.rank, this.dim)
+    const dim = normalizeDims(this.dim, x.rank)
     dim.forEach((d, k) => {
       if (x.shape[d] !== this.rangeShape[k]) throw new Error(`Expected range size ${this.rangeShape[k]} along dimension ${d}, got ${x.shape[d]}.`)
     })

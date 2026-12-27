@@ -1,6 +1,5 @@
 import { sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { SignalModel } from '../SignalModel.ts'
 
 /**
@@ -42,9 +41,9 @@ export class SpoiledGRE extends SignalModel<[m0: Tensor, t1: Tensor, t2star: Ten
    */
   forward(m0: Tensor, t1: Tensor, t2star: Tensor): Tensor {
     const ndim = Math.max(m0.rank, t1.rank, t2star.rank) + 1
-    const flipAngle = unsqueezeRight(this.flipAngle, ndim - this.flipAngle.rank)
-    const echoTime = unsqueezeRight(this.echoTime, ndim - this.echoTime.rank)
-    const repetitionTime = unsqueezeRight(this.repetitionTime, ndim - this.repetitionTime.rank)
+    const flipAngle = this.flipAngle.unsqueeze(-1, ndim - this.flipAngle.rank)
+    const echoTime = this.echoTime.unsqueeze(-1, ndim - this.echoTime.rank)
+    const repetitionTime = this.repetitionTime.unsqueeze(-1, ndim - this.repetitionTime.rank)
     const e1 = repetitionTime.neg().div(t1).exp()
     const e2 = echoTime.neg().div(t2star).exp()
     return m0.mul(flipAngle.sin()).mul(sub(1, e1)).mul(e2).div(sub(1, flipAngle.cos().mul(e1)))

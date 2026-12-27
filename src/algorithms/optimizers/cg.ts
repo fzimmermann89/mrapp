@@ -1,10 +1,9 @@
 import { LinearOperator } from '../../operators/LinearOperator.ts'
 import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
-import { item, step, tidy, where, zeros } from '../../tensor/index.ts'
+import { item, step, tidy, vdot, where, zeros } from '../../tensor/index.ts'
 import { outputLike, outputs } from '../../operators/Operator.ts'
 import type { Output } from '../../operators/Operator.ts'
 import type { Operand, Tensor } from '../../tensor/index.ts'
-import { dot } from '../../utils/dot.ts'
 import type { OptimizerCallback, OptimizerStatus } from './OptimizerStatus.ts'
 
 /** Status that {@link cg} passes to its callback. */
@@ -78,8 +77,8 @@ function* iterate(
   const direction = tidy(() => applyOperator(preconditionerInverse, residual))
   // without a preconditioner the direction is the residual, and their product its squared norm
   const products = (residual: Tensor[], direction: Tensor[]): Pick<State, 'product' | 'squaredNorm'> => {
-    const product = dot(residual, direction).real()
-    return { product, squaredNorm: preconditionerInverse ? dot(residual, residual).real() : product }
+    const product = vdot(residual, direction).real()
+    return { product, squaredNorm: preconditionerInverse ? vdot(residual, residual).real() : product }
   }
   let state: State = { solution, residual, conjugate: direction.map(own), direction, ...tidy(() => products(residual, direction)) }
   for (;;) {
@@ -90,7 +89,7 @@ function* iterate(
         conjugate = direction.map((d, k) => d.add(conjugate[k].mul(beta)))
       }
       const operatorConjugate = applyOperator(operator, conjugate)
-      let alpha = ratio(product, dot(conjugate, operatorConjugate).real())
+      let alpha = ratio(product, vdot(conjugate, operatorConjugate).real())
       if (frozenBelow !== undefined) alpha = where(squaredNorm.sqrt().le(frozenBelow), 0, alpha)
       const next = residual.map((r, k) => r.sub(operatorConjugate[k].mul(alpha)))
       const nextDirection = applyOperator(preconditionerInverse, next)
@@ -150,7 +149,7 @@ export async function cg<T extends Output>(operator: OperatorLike, rightHandSide
   let [limit, squaredNorm] = [0, Infinity]
   if (tolerance > 0) {
     squaredNorm = await state.squaredNorm.item()
-    limit = Math.max(tolerance ** 2, (4 * 1.2e-7) ** 2 * Math.max(await item(() => dot(rhs, rhs).real()), squaredNorm))
+    limit = Math.max(tolerance ** 2, (4 * 1.2e-7) ** 2 * Math.max(await item(() => vdot(rhs, rhs).real()), squaredNorm))
   }
   for (let iteration = 0; iteration < maxIterations && squaredNorm > limit; iteration++) {
     state = states.next().value

@@ -1,6 +1,5 @@
 import { sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { GYROMAGNETIC_RATIO_PROTON } from '../../utils/unitConversion.ts'
 import { SignalModel } from '../SignalModel.ts'
 
@@ -52,9 +51,9 @@ export class WASABI extends SignalModel<[b0Shift: Tensor, relativeB1: Tensor, c:
    */
   forward(b0Shift: Tensor, relativeB1: Tensor, c: Tensor, a: Tensor): Tensor {
     const ndim = Math.max(b0Shift.rank, relativeB1.rank, c.rank, a.rank)
-    const offsets = unsqueezeRight(this.offsets, ndim - this.offsets.rank + 1)
-    const rfDuration = unsqueezeRight(this.rfDuration, ndim - this.rfDuration.rank)
-    const b1Nominal = unsqueezeRight(this.b1Nominal, ndim - this.b1Nominal.rank)
+    const offsets = this.offsets.unsqueeze(-1, ndim - this.offsets.rank + 1)
+    const rfDuration = this.rfDuration.unsqueeze(-1, ndim - this.rfDuration.rank)
+    const b1Nominal = this.b1Nominal.unsqueeze(-1, ndim - this.b1Nominal.rank)
     const offsetsShifted = offsets.sub(b0Shift)
     const b1 = b1Nominal.mul(relativeB1).mul(this.gamma)
     // clamped, as the gradient of the square root at zero is not finite

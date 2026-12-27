@@ -5,8 +5,7 @@ import { L2NormSquared } from '../../operators/functionals/L2NormSquared.ts'
 import { IdentityOp } from '../../operators/LinearOperator.ts'
 import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
-import { Tensor, stack, tensor } from '../../tensor/index.ts'
-import { normalizeIndex, unsqueezeRight } from '../../utils/reshape.ts'
+import { Tensor, normalizeDim, stack, tensor } from '../../tensor/index.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 
 /** Options of {@link totalVariationDenoising}. */
@@ -47,10 +46,10 @@ export async function totalVariationDenoising<Image extends Tensor | IData>(
   const image = idata instanceof Tensor ? idata : idata.data
   const weights = typeof regularizationWeight === 'number' ? regularizationDim.map(() => regularizationWeight) : regularizationWeight
   if (regularizationDim.length !== weights.length) throw new Error('Regularization dimensions and weights must have the same length')
-  const dims = regularizationDim.map((d) => normalizeIndex(image.rank, d))
+  const dims = regularizationDim.map((d) => normalizeDim(d, image.rank))
   if (new Set(dims).size !== dims.length) throw new Error('Repeated values are not allowed in regularizationDim')
 
-  const weight = unsqueezeRight(stack(weights.map((w) => tensor(w))), image.rank)
+  const weight = (stack(weights.map((w) => tensor(w)))).unsqueeze(-1, image.rank)
   const f = new ProximableFunctionalSeparableSum(new L2NormSquared({ target: image }), new L1NormViewAsReal({ weight }))
   const operator = new LinearOperatorMatrix([[new IdentityOp()], [new FiniteDifferenceOp(dims, 'forward')]])
   const [result] = await pdhg(f, null, operator, [options.initialImage ?? image], { maxIterations, tolerance })

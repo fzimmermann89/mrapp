@@ -1,10 +1,8 @@
 import type { Dataset, Group } from 'h5wasm'
-import { Tensor, broadcastShapes, item, tensor } from '../tensor/index.ts'
+import { Tensor, broadcastShapes, cat, item, normalizeDim, normalizeDims, reduceRepeat, reduceView, tensor } from '../tensor/index.ts'
 import type { DType, Index, Shape } from '../tensor/index.ts'
-import { Indexer } from '../utils/indexing.ts'
-import type { HasIndex, IndexerSpec } from '../utils/indexing.ts'
-import { reduceRepeat } from '../utils/reduceRepeat.ts'
-import { broadcastShapesExcept, broadcastedConcatenate, broadcastedRearrange, normalizeIndex, normalizeIndices } from '../utils/reshape.ts'
+import { Indexer } from './Indexer.ts'
+import type { HasIndex } from './Indexer.ts'
 import { ARRAYS, openHdf5 } from './ismrmrd/readIsmrmrd.ts'
 import type { IsmrmrdSource, OpenFile } from './ismrmrd/readIsmrmrd.ts'
 
@@ -342,7 +340,7 @@ export abstract class Dataclass {
    *   `'...'`, `'new'` for a new dimension, integer positions as `Int32Array` or int32 tensor, or a boolean mask.
    * @returns The indexed container.
    */
-  index(...index: IndexerSpec[]): this {
+  index(...index: Index[]): this {
     return this.indexWith(new Indexer(this.shape, index))
   }
 
@@ -383,7 +381,7 @@ export abstract class Dataclass {
     const memo = new Map<unknown, unknown>()
     const shape = this.shape
     const applyRearrange = (data: unknown): unknown => {
-      if (data instanceof Tensor) return broadcastedRearrange(data, pattern, { broadcastedShape: shape, reduceViews: true, sizes })
+      if (data instanceof Tensor) return reduceView(data.expand(shape).rearrange(pattern, sizes))
       if (data instanceof Dataclass) return data.applyMemo(applyRearrange, false, memo)
       if (isLike(data)) return data.broadcastedRearrange(pattern, shape, sizes)
       return data
@@ -400,7 +398,7 @@ export abstract class Dataclass {
    */
   squeeze(dims?: number | readonly number[]): this {
     const shape = this.shape
-    const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeIndices(shape.length, dims)
+    const removed = dims === undefined ? shape.flatMap((n, d) => (n === 1 ? [d] : [])) : normalizeDims(dims, shape.length)
     if (!removed.length) return this
     const input = shape.map((_, d) => (removed.includes(d) ? '1' : `dim${d}`))
     return this.rearrange(`${input.join(' ')} -> ${input.filter((axis) => axis !== '1').join(' ')}`)
@@ -418,7 +416,7 @@ export abstract class Dataclass {
     if (n < 0) throw new Error('n must be non-negative')
     if (n === 0) return this
     const axes = this.shape.map((_, d) => `dim${d}`)
-    const d = normalizeIndex(axes.length + 1, dim)
+    const d = normalizeDim(dim, axes.length + 1)
     return this.rearrange(`${axes.join(' ')} -> ${axes.toSpliced(d, 0, ...new Array<string>(n).fill('1')).join(' ')}`)
   }
 
@@ -432,7 +430,7 @@ export abstract class Dataclass {
   swapdims(dim0: number, dim1: number): this {
     const axes = this.shape.map((_, d) => `dim${d}`)
     const swapped = [...axes]
-    ;[swapped[normalizeIndex(axes.length, dim0)], swapped[normalizeIndex(axes.length, dim1)]] = [axes.at(dim1)!, axes.at(dim0)!]
+    ;[swapped[normalizeDim(dim0, axes.length)], swapped[normalizeDim(dim1, axes.length)]] = [axes.at(dim1)!, axes.at(dim0)!]
     return this.rearrange(`${axes.join(' ')} -> ${swapped.join(' ')}`)
   }
 
@@ -456,7 +454,7 @@ export abstract class Dataclass {
    */
   split(dim: number, size = 1, overlap = 0, dilation = 1): this[] {
     const shape = this.shape
-    const d = normalizeIndex(shape.length, dim)
+    const d = normalizeDim(dim, shape.length)
     if (size < 1) throw new Error('Size must be larger than 0')
     if (dilation < 1) throw new Error('Dilation must be larger than 0')
     if (overlap >= size) throw new Error('Overlap must be smaller than size')
@@ -489,7 +487,7 @@ export abstract class Dataclass {
     if (shapes.every((shape) => shape.length === 0) && (dim === 0 || dim === -1)) targetShapes = objects.map(() => [1])
     else {
       targetShapes = broadcastShapesExcept(shapes, dim)
-      d = normalizeIndex(targetShapes[0].length, dim)
+      d = normalizeDim(dim, targetShapes[0].length)
     }
     const concatenateFields = <T extends Dataclass>(parts: T[]): T => {
       const result = parts[0].shallowCopy()
@@ -499,9 +497,11 @@ export abstract class Dataclass {
         let joined = head
         if (values.every((v) => Array.isArray(v))) joined = (values as unknown[][]).flat()
         else if (values.every((v) => v instanceof Tensor)) {
-          joined = broadcastedConcatenate(
-            (values as Tensor[]).map((v, k) => v.expand(targetShapes[k])),
-            d,
+          joined = reduceView(
+            cat(
+              (values as Tensor[]).map((v, k) => v.expand(targetShapes[k])),
+              d,
+            ),
           )
         } else if (values.every((v) => v instanceof Dataclass)) joined = concatenateFields(values as Dataclass[])
         else if (values.every(isLike)) {
@@ -566,6 +566,25 @@ export abstract class Dataclass {
   *[Symbol.iterator](): Iterator<this> {
     for (let i = 0; i < this.length; i++) yield this.index(i)
   }
+}
+
+/**
+ * Broadcast shapes against each other, except along one dimension.
+ *
+ * Inputs are first left-padded with ones to a common number of dimensions. All dimensions except `dim` are then
+ * broadcast normally. Each output shape keeps its input's original size along `dim`.
+ *
+ * @param shapes - Shapes to broadcast.
+ * @param dim - Dimension to exclude from broadcasting. Negative values are normalized relative to the common
+ *   (left-padded) number of dimensions.
+ * @returns One target shape per input; they agree in every dimension except `dim`.
+ */
+function broadcastShapesExcept(shapes: readonly Shape[], dim: number): number[][] {
+  const ndim = Math.max(...shapes.map((shape) => shape.length))
+  const padded = shapes.map((shape) => [...new Array<number>(ndim - shape.length).fill(1), ...shape])
+  const d = normalizeDim(dim, ndim)
+  const common = broadcastShapes(...padded.map((shape) => shape.with(d, 1)))
+  return padded.map((shape) => common.with(d, shape[d]))
 }
 
 /** Whether `value` has a method `concatenate`. */

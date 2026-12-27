@@ -5,6 +5,7 @@ import type { DType, Scalar } from './dtype.ts'
 import * as fourier from './fft.ts'
 import * as gather from './gather.ts'
 import * as map from './map.ts'
+import { rearrange } from './rearrange.ts'
 import * as reduce from './reduce.ts'
 import * as views from './views.ts'
 
@@ -618,6 +619,10 @@ export class Tensor {
   reshape(shape: Shape): Tensor {
     return views.reshape(this, shape)
   }
+  /** Rearrange the dimensions with an einops pattern, see `rearrange`. */
+  rearrange(pattern: string, sizes?: Readonly<Record<string, number>>): Tensor {
+    return rearrange(this, pattern, sizes)
+  }
   /** Join the dimensions `start` to `end` into one, see `flatten`. */
   flatten(start = 0, end = -1): Tensor {
     return views.flatten(this, start, end)
@@ -646,9 +651,9 @@ export class Tensor {
   expand(shape: Shape): Tensor {
     return views.expand(this, shape)
   }
-  /** Insert a dimension of size one at `dim`, see `unsqueeze`. */
-  unsqueeze(dim: number): Tensor {
-    return views.unsqueeze(this, dim)
+  /** Insert `n` dimensions of size one at `dim`, see `unsqueeze`. */
+  unsqueeze(dim: number, n = 1): Tensor {
+    return views.unsqueeze(this, dim, n)
   }
   /** Remove dimensions of size one, see `squeeze`. */
   squeeze(dim?: number | number[]): Tensor {
@@ -658,7 +663,7 @@ export class Tensor {
   flip(dims: number | number[]): Tensor {
     return views.flip(this, dims)
   }
-  /** Basic indexing as a view, see `index`. */
+  /** Elements, slices, positions or masks along the dimensions, see `index`. */
   index(...specs: views.Index[]): Tensor {
     return views.index(this, ...specs)
   }

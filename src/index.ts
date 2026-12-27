@@ -22,5 +22,5 @@ export * as operators from './operators/index.ts'
 export * as phantoms from './phantoms/index.ts'
 /** The tensor library: `Tensor`, its operations, automatic differentiation and linear algebra. */
 export * from './tensor/index.ts'
-/** Utilities: reshaping, indexing, filters, interpolation and unit conversion. */
+/** Utilities: filters, slice profiles, summaries of values and unit conversion. */
 export * as utils from './utils/index.ts'

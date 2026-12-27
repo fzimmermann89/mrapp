@@ -1,8 +1,7 @@
 /** Bloch-McConnell simulation. */
 import type { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { Tensor, broadcastShapes, complexFrom, diagEmbed, einsum, eye, linspace, matrixExp, noGrad, sizeOf, solve, step, tensor, where } from '../../tensor/index.ts'
+import { Tensor, broadcastShapes, complexFrom, diagEmbed, einsum, eye, linspace, matrixExp, noGrad, sizeOf, solve, step, tensor, unsqueezeTensorsRight, where } from '../../tensor/index.ts'
 import type { Shape, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight, unsqueezeTensorsRight } from '../../utils/reshape.ts'
 import type { SliceProfileBase } from '../../utils/sliceProfiles.ts'
 import { GYROMAGNETIC_RATIO_PROTON } from '../../utils/unitConversion.ts'
 
@@ -371,8 +370,8 @@ export function systemRfMatrix(
   const w1 = amplitude.mul(2 * Math.PI)
   const mtPool = mtPoolIndex(parameters)
   const eyeRf = diagEmbed(tensor(Array.from({ length: pools }, (_, i) => Number(i !== mtPool))))
-  const aXZ = unsqueezeRight(w1.mul(phase.sin()).neg(), 2).mul(eyeRf)
-  const aYZ = unsqueezeRight(w1.mul(phase.cos()), 2).mul(eyeRf)
+  const aXZ = (w1.mul(phase.sin()).neg()).unsqueeze(-1, 2).mul(eyeRf)
+  const aYZ = w1.mul(phase.cos()).unsqueeze(-1, 2).mul(eyeRf)
   let matrix = blocks([[0, 0, 1], [0, 0, 0], [-1, 0, 0]], aXZ)
     .add(blocks([[0, 0, 0], [0, 0, 1], [0, -1, 0]], aYZ))
   if (parameters.mtSaturation && mtPool !== undefined) {
@@ -433,7 +432,7 @@ export function propagate(state: Tensor, matrix: Tensor, c: Tensor, duration: Te
  */
 export function propagationStep(matrix: Tensor, c: Tensor, duration: TensorLike): Tensor {
   const n = matrix.shape.at(-1)!
-  const time = unsqueezeRight(asTensor(duration), matrix.rank - asTensor(duration).rank)
+  const time = asTensor(duration).unsqueeze(-1, matrix.rank - asTensor(duration).rank)
   const linearStep = matrixExp(matrix.mul(time))
   const rhs = linearStep.sub(eye(n)).matmul(c.unsqueeze(-1))
   // singular system matrices are replaced for the solve, so that it stays differentiable
@@ -612,7 +611,7 @@ export class PiecewiseRFBlock extends BMCBlock {
       if (x.rank > 0 && x.shape[0] !== 1 && x.shape[0] !== time) throw new Error(`${name} must have leading dimension 1 or match rfAmplitude.`)
     }
     const ndim = Math.max(state.rank - 2, parameters.ndim)
-    const withTime = [this.rfAmplitude, ...Object.values(others).map((x) => unsqueezeRight(x, Number(x.rank === 0)))]
+    const withTime = [this.rfAmplitude, ...Object.values(others).map((x) => x.unsqueeze(-1, Number(x.rank === 0)))]
     const pulse = unsqueezeTensorsRight(withTime, ndim)
     const recovery = systemRecoveryVector(parameters).unsqueeze(-2)
     // The steps of a long pulse in many voxels are computed for a few time points at once and freed, because their
@@ -706,7 +705,7 @@ export class SliceSelectiveRFBlock extends BMCBlock {
     const perIsochromat = parameters.unsqueezeIsochromats(this.nIso)
     const batchNdim = Math.max(perIsochromat.ndim - 1, state.rank - 2)
     // (time, ...) -> (time, ..., isochromats)
-    const unsqueezeIsochromats = (x: Tensor): Tensor => (x.rank ? unsqueezeRight(x, batchNdim - x.rank).unsqueeze(-1) : x)
+    const unsqueezeIsochromats = (x: Tensor): Tensor => (x.rank ? x.unsqueeze(-1, batchNdim - x.rank).unsqueeze(-1) : x)
     const { rfAmplitude, rfPhase, rfFrequency, dt } = this.block
     const effectiveBlock = new PiecewiseRFBlock(unsqueezeIsochromats(rfAmplitude).mul(this.sliceProfile.forward(this.positions.z)), {
       rfPhase: unsqueezeIsochromats(rfPhase),

@@ -5,9 +5,8 @@ import { L1NormViewAsReal } from '../../operators/functionals/L1NormViewAsReal.t
 import { L2NormSquared } from '../../operators/functionals/L2NormSquared.ts'
 import { LinearOperatorMatrix } from '../../operators/LinearOperatorMatrix.ts'
 import { ProximableFunctionalSeparableSum } from '../../operators/ProximableFunctionalSeparableSum.ts'
-import { stack, tensor, tidyAsync } from '../../tensor/index.ts'
+import { normalizeDim, stack, tensor, tidyAsync } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { normalizeIndex, unsqueezeRight } from '../../utils/reshape.ts'
 import { cg } from '../optimizers/cg.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 import { prewhitenKspace } from '../prewhitenKspace.ts'
@@ -92,7 +91,7 @@ export class TotalVariationRegularizedReconstruction extends DirectReconstructio
    * @throws If two entries of `regularizationDim` refer to the same dimension of the data.
    */
   override forward(kdata: KData): Promise<IData> {
-    const regularizationDim = this.regularizationDim.map((dim) => normalizeIndex(kdata.ndim, dim))
+    const regularizationDim = this.regularizationDim.map((dim) => normalizeDim(dim, kdata.ndim))
     if (regularizationDim.length !== new Set(regularizationDim).size) throw new Error('Repeated values are not allowed in regularizationDim')
     return tidyAsync(async (own) => {
       const { acquisitionOperator, l2NormSquared, l1Norm, operator, rightHandSide, start } = own(() => {
@@ -101,7 +100,7 @@ export class TotalVariationRegularizedReconstruction extends DirectReconstructio
         if (this.csmOp !== null) acquisitionOperator = acquisitionOperator.compose(this.csmOp)
         const l2NormSquared = new L2NormSquared({ target: kdata.data })
         const nablaOperator = new FiniteDifferenceOp(regularizationDim, 'forward')
-        const l1Norm = new L1NormViewAsReal({ weight: unsqueezeRight(this.regularizationWeight, kdata.data.rank) })
+        const l1Norm = new L1NormViewAsReal({ weight: this.regularizationWeight.unsqueeze(-1, kdata.data.rank) })
         const operator = new LinearOperatorMatrix([[acquisitionOperator], [nablaOperator]])
         const rightHandSide = acquisitionOperator.adjoint(kdata.data)
         const start = this.iterativeInitialValue(acquisitionOperator, kdata.data, rightHandSide)

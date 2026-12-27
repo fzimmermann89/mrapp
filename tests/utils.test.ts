@@ -3,17 +3,12 @@ import { test } from 'node:test'
 import * as m from '../src/index.ts'
 import { assertClose, c, loadFixture, useGPU } from './helpers.ts'
 
-const { splitIdx, summarizeObject, summarizeValues } = m.utils
+const { summarizeObject, summarizeValues } = m.utils
 
 useGPU()
 
-test('splitIdx, norm and varimax match the Python package', async () => {
+test('norm and varimax match the Python package', async () => {
   const ref = loadFixture('utils')
-  await assertClose(splitIdx(ref.idx, 5), ref.split)
-  await assertClose(splitIdx(ref.idx, 6, 2), ref.split_overlap)
-  await assertClose(splitIdx(ref.idx, 6, 2, true), ref.split_cyclic)
-  assert.throws(() => splitIdx(ref.idx, 3, 3), /Overlap/)
-
   await assertClose(ref.x.norm(-1), ref.norm)
   await assertClose(ref.x.norm(), ref.norm_all)
   assert.deepEqual(ref.x.norm(-1, true).shape, [3, 1])

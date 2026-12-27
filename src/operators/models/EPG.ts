@@ -15,15 +15,16 @@ import {
   polar,
   promote,
   record,
+  reduceView,
   stack,
   stridedMeta,
   stridedPositions,
   sub,
   tensor,
   tidy,
+  unsqueezeTensorsRight,
 } from '../../tensor/index.ts'
 import type { DType, TensorLike } from '../../tensor/index.ts'
-import { reduceView, unsqueezeRight, unsqueezeTensorsRight } from '../../utils/reshape.ts'
 
 /** Convert a number, array or tensor to a float32 tensor. */
 const asTensor = (x: TensorLike): Tensor => tensor(x, { dtype: 'float32' })
@@ -137,7 +138,7 @@ export function rfMatrix(flipAngle: Tensor | number, phase: Tensor | number, rel
   }
   const { mixing, phaseFactors } = rfConstants()
   const half = polar(1, angle.mul(0.5)).viewAsReal()
-  const twist = polar(1, unsqueezeRight(rotation, 2).mul(phaseFactors))
+  const twist = polar(1, rotation.unsqueeze(-1, 2).mul(phaseFactors))
   return einsum('... a, ... b, a b out in -> ... out in', half, half, mixing).mul(twist)
 }
 
@@ -704,7 +705,7 @@ export class DelayBlock extends EPGBlock {
    * @returns The EPG configuration states after the block and an empty list.
    */
   forward(parameters: Parameters, states: Tensor): BlockResult {
-    const delayTime = unsqueezeRight(this.delayTime, Math.max(0, parameters.ndim - this.delayTime.rank))
+    const delayTime = this.delayTime.unsqueeze(-1, Math.max(0, parameters.ndim - this.delayTime.rank))
     return [relax(states, relaxMatrix(delayTime, parameters.t1, parameters.t2)), []]
   }
 

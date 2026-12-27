@@ -5,7 +5,7 @@ import { assertClose, loadFixture, useGPU } from './helpers.ts'
 
 const { adam, admmL2, admmLinear, bicg, cg, lbfgs, pdhg, pgd } = m.algorithms
 const { L1Norm, L2NormSquared } = m.operators.functionals
-const { FastFourierOp, FiniteDifferenceOp, IdentityOp, LinearOperatorMatrix } = m.operators
+const { FastFourierOp, FiniteDifferenceOp, IdentityOp } = m.operators
 
 useGPU()
 

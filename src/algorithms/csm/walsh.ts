@@ -1,8 +1,7 @@
 import { SpatialDimension } from '../../data/SpatialDimension.ts'
-import { einsum, polar, step, tensor, tidy, where } from '../../tensor/index.ts'
+import { einsum, normalizeDim, polar, step, tensor, tidy, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
 import { uniformFilter } from '../../utils/filters.ts'
-import { normalizeIndex } from '../../utils/reshape.ts'
 import { extrapolateCsm } from './extrapolate.ts'
 
 /**
@@ -97,7 +96,7 @@ export function walsh(coilImages: Tensor, smoothingWidth: SpatialDimension<numbe
   const eps = 1e-12
   let poolDim: number | undefined
   if (options.poolDim !== undefined) {
-    poolDim = normalizeIndex(coilImages.rank, options.poolDim)
+    poolDim = normalizeDim(options.poolDim, coilImages.rank)
     if (poolDim >= coilImages.rank - 4) throw new Error('poolDim must index a leading dimension, not coils or space.')
   }
   const width = smoothingWidths(smoothingWidth, coilImages.shape.at(-3)!)

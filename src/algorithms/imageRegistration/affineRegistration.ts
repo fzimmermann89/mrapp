@@ -4,9 +4,8 @@ import { L2NormSquared } from '../../operators/functionals/L2NormSquared.ts'
 import { NCC } from '../../operators/functionals/NCC.ts'
 import { gridSample } from '../../operators/gridSample.ts'
 import type { GridSampleOptions } from '../../operators/gridSample.ts'
-import { eye, tidyAsync } from '../../tensor/index.ts'
+import { eye, interpolate, tidyAsync } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { interpolate } from '../../utils/interpolate.ts'
 import { lbfgs } from '../optimizers/lbfgs.ts'
 
 /** Options of {@link affineRegistration}. */

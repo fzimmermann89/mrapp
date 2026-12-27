@@ -1,6 +1,5 @@
-import { Tensor, broadcastTensors, cat, complex, einsum, eye, isComplex, jvp, noGrad, solve } from '../tensor/index.ts'
+import { Tensor, broadcastTensors, cat, complex, einsum, eye, isComplex, jvp, noGrad, normalizeDim, solve } from '../tensor/index.ts'
 import { ones, onesLike, promote, stack, tensor, tidy, zerosLike } from '../tensor/index.ts'
-import { normalizeIndex } from '../utils/reshape.ts'
 import { asFunction, extendDictionary } from './DictionaryMatchOp.ts'
 import type { GeneratingFunction } from './DictionaryMatchOp.ts'
 import { Operator } from './Operator.ts'
@@ -77,7 +76,7 @@ export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]
       let scalingPosition: number | null = null
       let primals = x
       if (this.indexOfScalingParameter !== null) {
-        scalingPosition = normalizeIndex(x.length, this.indexOfScalingParameter)
+        scalingPosition = normalizeDim(this.indexOfScalingParameter, x.length)
         primals = x.with(scalingPosition, ones([], x[scalingPosition].dtype))
       }
       const stored = x.filter((_, k) => k !== scalingPosition)
@@ -128,7 +127,7 @@ export class DifferentiableDictionaryMatchOp extends Operator<[Tensor], Tensor[]
     let scalingPosition: number | null = null
     if (this.indexOfScalingParameter !== null) {
       nX += 1
-      scalingPosition = normalizeIndex(nX, this.indexOfScalingParameter)
+      scalingPosition = normalizeDim(this.indexOfScalingParameter, nX)
     }
     const normY = this.normY
     const normYSq = normY.square()

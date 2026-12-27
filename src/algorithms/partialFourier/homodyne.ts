@@ -1,7 +1,6 @@
 import { FastFourierOp } from '../../operators/FastFourierOp.ts'
-import { polar, stack, tensor, tidy, tidyAsync, where } from '../../tensor/index.ts'
+import { normalizeDim, normalizeDims, polar, stack, tensor, tidy, tidyAsync, where } from '../../tensor/index.ts'
 import type { Tensor } from '../../tensor/index.ts'
-import { normalizeIndex, normalizeIndices } from '../../utils/reshape.ts'
 
 /** Acquired part of a partial Fourier axis, as found by {@link partialFourierCenter}. */
 export interface PartialFourierCenter {
@@ -66,8 +65,8 @@ export async function partialFourierCenter(acquiredMask: Tensor, axis: number): 
  */
 export async function homodyne(kspace: Tensor, acquiredMask: Tensor, dims: readonly number[], partialFourierDim: number): Promise<Tensor> {
   if (acquiredMask.dtype !== 'bool') throw new Error('acquiredMask must be boolean.')
-  const fourierDims = normalizeIndices(kspace.rank, dims)
-  const axis = normalizeIndex(kspace.rank, partialFourierDim)
+  const fourierDims = normalizeDims(dims, kspace.rank)
+  const axis = normalizeDim(partialFourierDim, kspace.rank)
   if (!fourierDims.includes(axis)) throw new Error('Fourier dimensions must be non-empty and include partialFourierDim.')
   const fourierOp = new FastFourierOp({ dims: fourierDims })
   return tidyAsync(async (own) => {

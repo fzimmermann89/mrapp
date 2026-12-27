@@ -1,6 +1,5 @@
 import { sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { SignalModel } from '../SignalModel.ts'
 
 /**
@@ -32,7 +31,7 @@ export class SaturationRecovery extends SignalModel<[m0: Tensor, t1: Tensor]> {
    */
   forward(m0: Tensor, t1: Tensor): Tensor {
     const ndim = Math.max(m0.rank, t1.rank)
-    const saturationTime = unsqueezeRight(this.saturationTime, ndim - this.saturationTime.rank + 1)
+    const saturationTime = this.saturationTime.unsqueeze(-1, ndim - this.saturationTime.rank + 1)
     return m0.mul(sub(1, saturationTime.div(t1).neg().exp()))
   }
 }

@@ -3,9 +3,9 @@ import { backend, kernelHead, run } from '../backend/device.ts'
 import { isComplex, promote, wgslCast, wgslType } from './dtype.ts'
 import type { DType } from './dtype.ts'
 import { META_INPUTS, PRELUDE, abs, add, cast, conj, div, eq, mul, mulConj, sqrt, square, stridedMeta, sub, where } from './map.ts'
-import { MAX_RANK, Tensor, record, sizeOf, tensor } from './tensor.ts'
+import { MAX_RANK, Tensor, record, sizeOf } from './tensor.ts'
 import type { Shape } from './tensor.ts'
-import { expand, normalizeDim, pad, permute, reshape } from './views.ts'
+import { expand, normalizeDim, normalizeDims, pad, reshape } from './views.ts'
 
 /** The reductions of the kernel `reduceProduct`. */
 type Reduction = 'sum' | 'prod' | 'max' | 'min' | 'argmax' | 'argmin'
@@ -218,7 +218,7 @@ ${kernelHead(`${each((k) => `@group(0) @binding(${k + 1}) var<storage, read> A${
  * one.
  */
 function reduce(x: Tensor, op: Reduction, dims: number | number[] | undefined, keepdim: boolean): Tensor {
-  const reduced = dims === undefined ? x.shape.map((_, d) => d) : [...new Set([dims].flat().map((d) => normalizeDim(d, x.rank)))]
+  const reduced = normalizeDims(dims, x.rank)
   const kept = x.shape.map((_, d) => d).filter((d) => !reduced.includes(d))
   const order = [...kept, ...reduced]
   const view = x.view(
@@ -240,7 +240,7 @@ function reduce(x: Tensor, op: Reduction, dims: number | number[] | undefined, k
 
 /** Shape of `x` with the dimensions `dims` (all if undefined) set to one. */
 const keptShape = (x: Tensor, dims: number | number[] | undefined): number[] => {
-  const reduced = dims === undefined ? x.shape.map((_, d) => d) : [dims].flat().map((d) => normalizeDim(d, x.rank))
+  const reduced = normalizeDims(dims, x.rank)
   return x.shape.map((n, d) => (reduced.includes(d) ? 1 : n))
 }
 
@@ -530,12 +530,18 @@ export function matmul(a: Tensor, b: Tensor): Tensor {
  * @param b - Second operand.
  * @param dims - Dimensions to sum over, by default all.
  * @param keepdim - Keep the summed dimensions with size one.
+ * @throws If lists differ in length.
  */
-export function vdot(a: Tensor, b: Tensor, dims?: number | number[], keepdim = false): Tensor {
+export function vdot(a: Tensor | Tensor[], b: Tensor | Tensor[], dims?: number | number[], keepdim = false): Tensor {
+  if (!(a instanceof Tensor) || !(b instanceof Tensor)) {
+    const [as, bs] = [[a].flat(), [b].flat()]
+    if (as.length !== bs.length) throw new Error('Both arguments need the same number of tensors')
+    return as.map((x, k) => vdot(x, bs[k], dims, keepdim)).reduce((x, y) => add(x, y))
+  }
   if (a.rank !== b.rank || keepdim) return sum(mulConj(b, a), dims, keepdim)
   // a single kernel multiplies and sums
   const labels = a.shape.map((_, d) => `${d}`)
-  const reduced = dims === undefined ? labels : [dims].flat().map((d) => `${normalizeDim(d, a.rank)}`)
+  const reduced = normalizeDims(dims, a.rank).map(String)
   return contract([labels, labels], labels.filter((l) => !reduced.includes(l)), [conj(a), b])
 }
 

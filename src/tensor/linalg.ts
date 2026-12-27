@@ -622,12 +622,6 @@ export function pinv(x: Tensor): Tensor {
 }
 
 /**
- * Number of significant singular values `[...]` of `x [..., m, n]` as `int32`, as `torch.linalg.matrix_rank`: those
- * above `max(m, n)` times the `float32` precision times the largest one.
- */
-export const matrixRank = (x: Tensor): Tensor => tidy(() => significant(svdvals(x), x.shape).cast('int32').sum(-1))
-
-/**
  * Frobenius (`'fro'`), spectral (`2`) or nuclear (`'nuc'`) norm `[...]` of the matrices `x [..., m, n]`, as
  * `torch.linalg.matrix_norm`.
  *
@@ -989,18 +983,6 @@ export function cross(a: Tensor, b: Tensor, dim = -1): Tensor {
       .mul(select(y, d, (k + 2) % 3))
       .sub(select(x, d, (k + 2) % 3).mul(select(y, d, (k + 1) % 3)))
   return stack([component(0), component(1), component(2)], d)
-}
-
-/**
- * Kronecker product, as `torch.kron`: dimension `d` of the result has size `a.shape[d] * b.shape[d]`, after aligning
- * the ranks at the end. For matrices, block `(i, j)` of the result is `a[i, j] * b`.
- */
-export function kron(a: Tensor, b: Tensor): Tensor {
-  const rank = Math.max(a.rank, b.rank)
-  const lead = (x: Tensor): number[] => [...new Array<number>(rank - x.rank).fill(1), ...x.shape]
-  const [sa, sb] = [lead(a), lead(b)]
-  const outer = reshape(a, sa.flatMap((n) => [n, 1])).mul(reshape(b, sb.flatMap((n) => [1, n])))
-  return reshape(outer, sa.map((n, d) => n * sb[d]))
 }
 
 /**

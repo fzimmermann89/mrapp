@@ -6,9 +6,8 @@ import { NuclearNorm } from '../../operators/functionals/NuclearNorm.ts'
 import type { LinearOperator } from '../../operators/LinearOperator.ts'
 import { PatchOp } from '../../operators/PatchOp.ts'
 import { ZeroPadOp } from '../../operators/ZeroPadOp.ts'
-import { tidyAsync } from '../../tensor/index.ts'
+import { normalizeDim, tidyAsync } from '../../tensor/index.ts'
 import type { Shape } from '../../tensor/index.ts'
-import { normalizeIndex } from '../../utils/reshape.ts'
 import { pdhg } from '../optimizers/pdhg.ts'
 import type { PDHGStatus } from '../optimizers/pdhg.ts'
 import type { OptimizerCallback } from '../optimizers/OptimizerStatus.ts'
@@ -118,7 +117,7 @@ export class LowRankReconstruction extends DirectReconstruction<LowRankReconstru
    * @throws If `seriesDim` is not one of the `other` dimensions.
    */
   protected regularizationOperator(shape: Shape): LinearOperator {
-    const seriesDim = normalizeIndex(shape.length, this.seriesDim)
+    const seriesDim = normalizeDim(this.seriesDim, shape.length)
     if (seriesDim >= shape.length - 4) throw new Error('seriesDim must precede the coil and spatial dimensions')
     if (this.patchSize === null) return new CasoratiOp(seriesDim, shape.slice(-3))
     const [size, stride] = [this.patchSize, this.stride!]

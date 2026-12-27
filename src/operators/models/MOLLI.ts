@@ -1,6 +1,5 @@
 import { sub, tensor } from '../../tensor/index.ts'
 import type { Tensor, TensorLike } from '../../tensor/index.ts'
-import { unsqueezeRight } from '../../utils/reshape.ts'
 import { SignalModel } from '../SignalModel.ts'
 
 /**
@@ -39,7 +38,7 @@ export class MOLLI extends SignalModel<[a: Tensor, c: Tensor, t1: Tensor]> {
    */
   forward(a: Tensor, c: Tensor, t1: Tensor): Tensor {
     const ndim = Math.max(a.rank, c.rank, t1.rank)
-    const ti = unsqueezeRight(this.ti, ndim - this.ti.rank + 1)
+    const ti = this.ti.unsqueeze(-1, ndim - this.ti.rank + 1)
     return a.mul(sub(1, c.add(1).mul(ti.neg().div(t1).mul(c).exp())))
   }
 }

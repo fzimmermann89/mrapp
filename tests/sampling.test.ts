@@ -106,7 +106,7 @@ test('grids from affine matrices, displacements, splines and velocities match th
 
 test('interpolation matches the Python package', async () => {
   const ref = loadFixture('sampling')
-  const { interp, interpolate, applyLowres } = m.utils
+  const { interp, interpolate } = m
   const [knots, knotValues] = [Array.from(await ref.knots.data()), Array.from(await ref.knot_values.data())]
   await assertClose(interp(ref.query, knots, knotValues), ref.interp, 1e-4, 1e-5)
   await assertClose(interp(ref.query, knots, knotValues, { left: -1, right: 3 }), ref.interp_fill, 1e-4, 1e-5)
@@ -119,7 +119,6 @@ test('interpolation matches the Python package', async () => {
   await assertClose(interpolate(ref.data.real(), [3, 9], [-2, -1], 'cubic', { alignCorners: true }), ref.cubic_align, 1e-4, 1e-5)
   assert.equal(interpolate(ref.data, [5, 6], [-2, -1]), ref.data)
   assert.throws(() => interpolate(ref.data, [3], [-1], 'cubic'))
-  await assertClose(applyLowres((x) => x.mul(2), [3, 3], [-2, -1])(ref.data), interpolate(interpolate(ref.data, [3, 3], [-2, -1]), [5, 6], [-2, -1]).mul(2))
   // the derivative of the interpolation is its adjoint
   const weight = new m.Generator(2).randn([2, 8, 4], 'complex64')
   const loss = (x: m.Tensor): m.Tensor => interpolate(x, [8, 4], [-2, -1], 'cubic').mul(weight).real().sum()

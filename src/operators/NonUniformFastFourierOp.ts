@@ -1,8 +1,7 @@
 import { kernelHead, run } from '../backend/device.ts'
 import { SpatialDimension } from '../data/SpatialDimension.ts'
-import { Tensor, broadcastShapes, broadcastTensors, cat, einsum, isComplex, ones, polar, sizeOf, step, tensor, tidy, zeros } from '../tensor/index.ts'
+import { Tensor, broadcastShapes, broadcastTensors, cat, einsum, isComplex, ones, padOrCrop, polar, sizeOf, step, tensor, tidy, zeros } from '../tensor/index.ts'
 import type { Shape } from '../tensor/index.ts'
-import { padOrCrop } from '../utils/padOrCrop.ts'
 import type { KTrajectoryLike } from './CartesianSamplingOp.ts'
 import { LinearOperator } from './LinearOperator.ts'
 

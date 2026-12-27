@@ -1,5 +1,4 @@
-import { Tensor, tidy, zeros } from '../tensor/index.ts'
-import { reduceRepeat } from '../utils/reduceRepeat.ts'
+import { Tensor, reduceRepeat, tidy, zeros } from '../tensor/index.ts'
 import { PhysiologyTimestamps } from './AcqInfo.ts'
 import type { AcqIdx } from './AcqInfo.ts'
 import { Dataclass, registerMr2 } from './Dataclass.ts'
