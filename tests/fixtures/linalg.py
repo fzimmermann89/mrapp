@@ -80,17 +80,10 @@ out |= {
 for name in ('tall', 'wide', 'duplicated'):
     out[f'qr_{name}_q'], out[f'qr_{name}_r'] = torch.linalg.qr(double(svd_inputs[name]))
 
-# matrix exponential of small and large norm, products
-e = torch.randn(2, 4, 4, dtype=c64)
-e_large = 6 * torch.randn(3, 3)
-e_large = e_large - e_large.T - 2 * torch.eye(3)
+# products
 u, v = torch.randn(2, 4, 3), torch.randn(4, 3)
 k1, k2 = torch.randn(2, 3, dtype=c64), torch.randn(2, 2)
 out |= {
-    'e': e,
-    'exp': torch.matrix_exp(double(e)),
-    'e_large': e_large,
-    'exp_large': torch.matrix_exp(double(e_large)),
     'u': u,
     'v': v,
     'cross': torch.linalg.cross(u, v.expand(2, 4, 3)),
@@ -120,7 +113,6 @@ def eigh_loss(x: torch.Tensor) -> torch.Tensor:
 out['grad_solve_a'], out['grad_solve_b'] = gradient(lambda x, y: torch.linalg.solve(x, y).abs().square().sum(), a, b)
 (out['grad_inv'],) = gradient(lambda x: torch.linalg.inv(x).abs().square().sum(), a)
 (out['grad_det'],) = gradient(lambda x: torch.linalg.det(x).abs().square().sum(), a)
-(out['grad_exp'],) = gradient(lambda x: torch.matrix_exp(x).abs().square().sum(), e)
 (out['grad_eigh'],) = gradient(eigh_loss, h)
 out['grad_triangular_a'], out['grad_triangular_b'] = gradient(
     lambda x, y: torch.linalg.solve_triangular(x, y, upper=False).abs().square().sum(), lower, b

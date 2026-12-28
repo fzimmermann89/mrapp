@@ -123,9 +123,8 @@ test('WaveletOp matches the Python package', async () => {
     ['wave3', { domainShape: [4, 4, 4], dims: [-3, -2, -1], waveletName: 'db2', level: 1 }],
     ['wave4', { domainShape: [4, 6], dims: [0, 2], waveletName: 'sym2', level: 1 }],
     ['wave5', { waveletName: 'coif1', level: 1 }],
-    ['wave6', { domainShape: [10], dims: [-1], waveletName: 'bior2.2', level: 1 }],
-    ['wave7', { domainShape: [4, 2], waveletName: 'rbio1.3', level: 0 }],
-    ['wave8', { domainShape: [16], dims: [-1], waveletName: 'db4', level: 2 }],
+    ['wave6', { domainShape: [4, 2], waveletName: 'haar', level: 0 }],
+    ['wave7', { domainShape: [16], dims: [-1], waveletName: 'db4', level: 2 }],
   ]
   for (const [name, options] of cases) {
     const op = new WaveletOp(options)
@@ -137,7 +136,6 @@ test('WaveletOp matches the Python package', async () => {
       assert.equal(op.coefficientsShape!.reduce((total, shape) => total + m.sizeOf(shape), 0), y.shape[Math.min(...op.dims.map((d) => (d + x.rank) % x.rank))])
     }
   }
-  assert.throws(() => new WaveletOp({ domainShape: [10], dims: [-1], waveletName: 'bior2.2', level: 1 }).adjoint(ref.wave6_y), /Biorthogonal/)
   assert.throws(() => new WaveletOp({ waveletName: 'coif1', level: 1 }).adjoint(ref.wave5_y), /domainShape/)
   assert.throws(() => new WaveletOp({ domainShape: [4, 4] }), /too small/)
   assert.throws(() => new WaveletOp({ domainShape: [5, 8], level: 0 }), /even/)
@@ -152,8 +150,7 @@ test('WaveletOp matches the Python package', async () => {
     await assertClose(y.norm(), x.norm(), 1e-4)
     await assertClose(op.adjoint(y), x, 1e-3, 1e-4)
   }
-  assert.equal(m.operators.waveletNames.length, 106)
-  assert.equal(m.operators.waveletFilters('dmey').decLo.length, 62)
+  assert.equal(m.operators.waveletFilters('dmey').low.length, 62)
 })
 
 test('filters match the Python package', async () => {

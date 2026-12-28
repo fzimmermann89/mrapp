@@ -60,9 +60,8 @@ wavelets = [
     ('wave3', (4, 4, 4), torch.float32, (-3, -2, -1), 'db2', 1, (4, 4, 4)),
     ('wave4', (4, 2, 6), torch.float32, (0, 2), 'sym2', 1, (4, 6)),
     ('wave5', (7, 5), torch.float32, (-2, -1), 'coif1', 1, None),
-    ('wave6', (10,), torch.float32, (-1,), 'bior2.2', 1, (10,)),
-    ('wave7', (4, 2), torch.complex64, (-2, -1), 'rbio1.3', 0, (4, 2)),
-    ('wave8', (16,), torch.float32, (-1,), 'db4', 2, (16,)),
+    ('wave6', (4, 2), torch.complex64, (-2, -1), 'haar', 0, (4, 2)),
+    ('wave7', (16,), torch.float32, (-1,), 'db4', 2, (16,)),
 ]
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
@@ -71,7 +70,7 @@ with warnings.catch_warnings():
         x = randn(*shape, dtype=dtype)
         (coefficients,) = op(x)
         values |= {f'{name}_x': x, f'{name}_y': coefficients}
-        if domain_shape is not None and (level == 0 or not wavelet.startswith('bior')):
+        if domain_shape is not None:
             values[f'{name}_adjoint'] = op.H(coefficients)[0]
 
 # filters

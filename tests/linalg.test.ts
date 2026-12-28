@@ -157,11 +157,8 @@ test('solve, inv, det, cholesky, triangular solve, lstsq and qr match torch', as
   }
 })
 
-test('matrixExp, cross and diagonals', async () => {
+test('cross and diagonals', async () => {
   const ref = loadFixture('linalg')
-  await assertClose(m.matrixExp(ref.e), ref.exp, 1e-4, 1e-5)
-  await assertClose(m.matrixExp(ref.e_large), ref.exp_large, 1e-4, 1e-5)
-  await assertClose(m.matrixExp(m.zeros([2, 3, 3])), m.eye(3).expand([2, 3, 3]))
   await assertClose(m.cross(ref.u, ref.v), ref.cross)
   await assertClose(m.cross(ref.u.transpose(), ref.v.transpose(), -2), ref.cross.transpose())
   const x = m.arange(12).reshape([2, 2, 3])
@@ -170,7 +167,7 @@ test('matrixExp, cross and diagonals', async () => {
   await assertClose(m.grad((t) => m.diagonal(t).mul(m.tensor([1, 2])).sum(), [x])[0], [[[1, 0, 0], [0, 2, 0]], [[1, 0, 0], [0, 2, 0]]])
 })
 
-test('gradients of solve, inv, det, matrixExp, eigh and solveTriangular match torch', async () => {
+test('gradients of solve, inv, det, eigh and solveTriangular match torch', async () => {
   const ref = loadFixture('linalg')
   const { a, b } = ref
   const [solveA, solveB] = m.grad((x, y) => sumSquares(m.solve(x, y)), [a, b])
@@ -178,7 +175,6 @@ test('gradients of solve, inv, det, matrixExp, eigh and solveTriangular match to
   await assertClose(solveB, ref.grad_solve_b, 1e-3, 1e-4)
   await assertClose(m.grad((x) => sumSquares(m.inv(x)), [a])[0], ref.grad_inv, 1e-3, 1e-4)
   await assertClose(m.grad((x) => sumSquares(m.det(x)), [a])[0], ref.grad_det, 1e-3, 1e-4)
-  await assertClose(m.grad((x) => sumSquares(m.matrixExp(x)), [ref.e])[0], ref.grad_exp, 1e-3, 1e-4)
   const eighLoss = (x: Tensor): Tensor => {
     const [values, vectors] = m.eigh(x)
     return values.mul(ref.weights).sum().add(vectors.abs().square().mul(ref.mask).sum())

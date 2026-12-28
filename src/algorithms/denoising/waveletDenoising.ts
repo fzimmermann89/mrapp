@@ -1,13 +1,12 @@
 import { IData } from '../../data/IData.ts'
 import { L1NormViewAsReal } from '../../operators/functionals/L1NormViewAsReal.ts'
 import { WaveletOp } from '../../operators/WaveletOp.ts'
-import { waveletFilters } from '../../operators/wavelets.ts'
 import type { WaveletType } from '../../operators/wavelets.ts'
 import { Tensor, broadcastShapes, isComplex, isFloating, normalizeDim, tensor, tidy } from '../../tensor/index.ts'
 
 /** Options of {@link waveletDenoising}. */
 export interface WaveletDenoisingOptions {
-  /** Orthogonal discrete wavelet supported by `WaveletOp`. Biorthogonal wavelets are not supported. Default `'db4'`. */
+  /** Name of the wavelet. Default `'db4'`. */
   waveletName?: WaveletType
   /**
    * Nonnegative number of levels. By default the maximum level without boundary effects. A level of zero
@@ -52,7 +51,6 @@ export function waveletDenoising<Image extends Tensor | IData>(
   if (new Set(dims).size !== dims.length) throw new Error('Repeated values are not allowed in regularizationDim')
   if (dims.some((d) => image.shape[d] === 0)) throw new Error('Selected axes must have positive lengths')
   if (level !== undefined && (!Number.isInteger(level) || level < 0)) throw new Error('level must be a nonnegative integer or undefined')
-  if (!waveletFilters(waveletName).orthogonal) throw new Error('waveletDenoising only supports orthogonal wavelets')
   const invalidNumber = typeof regularizationWeight === 'number' && !(Number.isFinite(regularizationWeight) && regularizationWeight >= 0)
   if (invalidNumber || (regularizationWeight instanceof Tensor && isComplex(regularizationWeight.dtype))) {
     throw new Error('regularizationWeight must be finite, real and nonnegative')

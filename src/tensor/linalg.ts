@@ -30,8 +30,6 @@ const MAX_PARALLEL = 4096
 const MAX_SWEEPS = 30
 /** Spacing of float32 at one. */
 const EPSILON = 2 ** -23
-/** Degree of the Taylor polynomial of the matrix exponential, for matrices of norm one or less. */
-const EXP_DEGREE = 12
 
 /** WGSL for the arithmetic of the matrix element type `T` and the Jacobi rotation. */
 const scalars = (dtype: DType): string => `
@@ -904,66 +902,6 @@ export function qr(a: Tensor): [Q: Tensor, R: Tensor] {
   const r = where(triangle(k, n, true), work.narrow(-2, 0, k), 0)
   ;[work, tau].forEach((t) => t.dispose())
   return [q, r]
-}
-
-/**
- * Matrix exponential of `A [n, n]` into `X`, one matrix per thread, with `P` as work memory: `A` is halved until its
- * 1-norm is at most one, the Taylor polynomial is evaluated by the scheme of Horner and the result is squared as often.
- */
-const EXP = matrixKernel(
-  'exp',
-  { A: 'T', X: 'T', P: 'T' },
-  `
-  let n = M[2];
-  let o = i * n * n;
-  var norm = 0.0;
-  for (var c = 0; c < n; c++) {
-    var total = 0.0;
-    for (var r = 0; r < n; r++) { total += tabs(A[o + r * n + c]); }
-    norm = max(norm, total);
-  }
-  var squarings = 0;
-  if (norm > 1.0) { squarings = min(i32(ceil(log2(norm))), 64); }
-  let factor = pow(0.5, f32(squarings));
-  for (var e = 0; e < n * n; e++) {
-    A[o + e] = factor * A[o + e];
-    X[o + e] = tlift(f32(e / n == e % n));
-  }
-  for (var count = ${EXP_DEGREE} + squarings; count >= 1; count--) {
-    let degree = count - squarings;
-    for (var r = 0; r < n; r++) {
-      for (var c = 0; c < n; c++) {
-        var acc = tlift(0.0);
-        if (degree >= 1) {
-          for (var l = 0; l < n; l++) { acc += tmul(A[o + r * n + l], X[o + l * n + c]); }
-          acc = acc / f32(degree) + tlift(f32(r == c));
-        } else {
-          for (var l = 0; l < n; l++) { acc += tmul(X[o + r * n + l], X[o + l * n + c]); }
-        }
-        P[o + r * n + c] = acc;
-      }
-    }
-    for (var e = 0; e < n * n; e++) { X[o + e] = P[o + e]; }
-  }`,
-)
-
-/**
- * Matrix exponential `sum_k a^k / k!` of the square matrices `a [..., n, n]`, by scaling and squaring of a Taylor
- * polynomial of degree 12. As `torch.linalg.matrix_exp`. Differentiable.
- */
-export function matrixExp(a: Tensor): Tensor {
-  const x = floating(a)
-  const n = squareSize(x, 'matrixExp')
-  guard('matrixExp', x.shape, (EXP_DEGREE + 8) * n ** 3)
-  const work = fresh(x)
-  const [out, product] = [Tensor.empty(x.shape, x.dtype), Tensor.empty(x.shape, x.dtype)]
-  kernel(EXP, x.dtype, [work, out, product], [n], sizeOf(x.shape.slice(0, -2)), (EXP_DEGREE + 8) * n ** 3)
-  ;[work, product].forEach((t) => t.dispose())
-  return record(out, [a], (g) => {
-    const transposed = expand(adjoint(a), g.shape)
-    const block = cat([cat([transposed, g], -1), cat([zeros(g.shape, g.dtype), transposed], -1)], -2)
-    return [matrixExp(block).index('...', [0, n], [n, 2 * n])]
-  })
 }
 
 /**

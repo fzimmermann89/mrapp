@@ -36,7 +36,7 @@ function maxLevel(sizes: readonly number[], filterLength: number): number {
  * detail coefficients along each dimension and the index is the level. Real and imaginary parts of complex data are
  * transformed separately.
  *
- * The adjoint is the reconstruction, which is only the adjoint for orthogonal wavelets.
+ * The adjoint is the reconstruction, as the wavelets are orthogonal.
  */
 export class WaveletOp extends LinearOperator {
   /** Shape of the domain along `dims`, if given. */
@@ -53,8 +53,6 @@ export class WaveletOp extends LinearOperator {
   readonly coefficientsShape?: number[][]
   /** Length of the decomposition filters. */
   private readonly decLen: number
-  /** Whether the reconstruction is the adjoint of the decomposition. */
-  private readonly orthogonal: boolean
   /** Low and high pass filters of shape `(2, 1, length)` of the decomposition, whose adjoint is the reconstruction. */
   private readonly filters: Tensor
 
@@ -67,16 +65,15 @@ export class WaveletOp extends LinearOperator {
   constructor(options: WaveletOpOptions = {}) {
     super()
     const { domainShape, dims = [-2, -1], waveletName = 'db4', level } = options
-    const wavelet = waveletFilters(waveletName)
+    const { low, high } = waveletFilters(waveletName)
     if (dims.length < 1 || dims.length > 3) throw new Error('Only 1D, 2D and 3D wavelet transforms are supported.')
     this.domainShape = domainShape
     this.dims = dims
     this.waveletName = waveletName
     this.level = level
-    this.decLen = wavelet.decLo.length
-    this.orthogonal = wavelet.orthogonal
+    this.decLen = low.length
     this.nWaveletDirections = 2 ** dims.length - 1
-    this.filters = tensor([wavelet.decLo.toReversed(), wavelet.decHi.toReversed()]).unsqueeze(1)
+    this.filters = tensor([low.toReversed(), high.toReversed()]).unsqueeze(1)
     if (domainShape === undefined) return
     if (dims.length !== domainShape.length) {
       throw new Error('Number of dimensions along which the wavelet transform should be calculated needs to be the same as the domain shape')
@@ -157,17 +154,12 @@ export class WaveletOp extends LinearOperator {
   /**
    * Apply the inverse wavelet transform to stacked wavelet coefficients.
    *
-   * This reconstruction is the adjoint of the forward for orthogonal wavelets. For biorthogonal wavelets it is not, and
-   * the method throws.
-   *
    * @param coefficientsStack - Wavelet coefficients stacked along one dimension at the position of the first of the
    *   wavelet dimensions, as returned by `forward`.
    * @returns The reconstructed data with `domainShape` along `dims`.
-   * @throws If `domainShape` was not given, if the wavelet is biorthogonal and the level is not 0, if the dimensions
-   *   are not unique, or if the number of coefficients does not match the domain shape.
+   * @throws If `domainShape` was not given, if the dimensions are not unique, or if the number of coefficients does not match the domain shape.
    */
   adjoint(coefficientsStack: Tensor): Tensor {
-    if (this.level !== 0 && !this.orthogonal) throw new Error('Biorthogonal wavelet reconstruction is not the linear adjoint.')
     if (this.domainShape === undefined) throw new Error('Adjoint requires to define the domainShape')
     const n = this.dims.length
     const dims = this.normalizedDims(coefficientsStack.rank + n - 1)
