@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --color-brand: #2563eb;
+  --color-brand-light: #3b82f6;
+  --color-destructive: light-dark(#b91c1c, #f87171);
+}
+
+:root {
+  color-scheme: light dark;
+  --color-accent: light-dark(var(--color-brand), var(--color-brand-light));
+  --color-primary: var(--color-brand);
+  --color-primary-foreground: white;
+  --color-ring: var(--color-accent);
+  --color-background: light-dark(#fff, #101113);
+  --color-foreground: light-dark(#18181b, #fafafa);
+  --color-muted: light-dark(#f1f3f6, #24262a);
+  --color-muted-foreground: light-dark(#586170, #abb2bf);
+  --color-border: light-dark(#e2e5e9, #303238);
+  --color-input: light-dark(#cbd0d8, #42454c);
+  --color-popover: light-dark(#fff, #1d1f24);
+  --color-popover-foreground: var(--color-foreground);
+  --color-sidebar: light-dark(#f7f8fa, #15161a);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 4%);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+* { border-color: var(--color-border); }
+
+html {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  background-color: var(--color-background);
+}
+
+body {
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  margin: 0;
+}
+
+.tabular-nums { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+::selection { background-color: var(--color-accent); color: white; }
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 2.5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-muted-foreground); }
+
+@media (max-width: 640px) { .tablet-up { display: none !important; } }
+@media (max-width: 1280px) { .sidebar-responsive { width: 20rem; } }
+.sidebar-responsive:not([popover]), .sidebar-responsive:popover-open { display: flex; }
+.sidebar-responsive[popover] {
+  margin: 0;
+  height: 100dvh;
+  width: min(27rem, 92vw);
+  padding: 0;
+  border-width: 0 1px 0 0;
+  overflow: visible;
+}
+.sidebar-responsive::backdrop { background: rgb(0 0 0 / 45%); }
+.drawer-scrim { position: absolute; left: 100%; top: 0; width: calc(100vw - 100%); height: 100%; }
+.jobs-toggle { display: none; }
+@media (max-width: 900px) {
+  .jobs-toggle { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; }
+  .theme-toggle, .sidebar-responsive header button { min-width: 2.5rem; min-height: 2.5rem; }
+}
+
+.theme-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-md);
+  background: transparent;
+  border: none;
+  color: var(--color-muted-foreground);
+  cursor: pointer;
+  transition: background-color 100ms;
+}
+.theme-toggle:hover { background: var(--color-muted); color: var(--color-foreground); }
+.theme-toggle svg { width: 1rem; height: 1rem; }
+
+/* Reserve the same space for selectors and zoom in both modes, even while loading. */
+@container job (width >= 1120px) {
+  .job-header { flex-wrap: nowrap; }
+  .job-meta { flex: none; width: clamp(10rem, 19cqw, 21rem); }
+  .viewer-toolbar { flex-basis: 35rem; }
+}
+.job-actions button { flex-shrink: 0; }
+@container job (width < 1440px) {
+  .job-actions .tablet-up { display: none; }
+}
+@container job (width < 1120px) {
+  .job-meta { flex: 1; }
+  .viewer-toolbar { order: 1; flex-basis: 100%; }
+  .viewer-toolbar:empty { display: none; }
+}
+/* A phone has one row: the button of the drawer, image or k-space, the selectors and the actions. Without a viewer the name has the place of the selectors. */
+@container job (width < 620px) {
+  .job-header { padding-inline: 0.375rem; flex-wrap: nowrap; gap: 0.25rem; }
+  .job-header:has(.viewer-selectors) .job-meta { flex: none; }
+  .job-header:has(.viewer-selectors) .job-meta > :not(.jobs-toggle), .job-device, .zoom-controls { display: none; }
+  .job-actions button { padding-inline: 0.25rem; }
+  .viewer-toolbar { order: 0; flex: 1 1 0; }
+}
+@media (max-width: 900px), (pointer: coarse) {
+  .job-header :is(button, select), .index-control button { min-height: 2.25rem; min-width: 2.25rem; }
+  .index-control button { display: grid; place-items: center; }
+  .viewer-selectors { gap: 0.25rem; }
+  .viewer-selectors select { width: 5.5rem; }
+}
