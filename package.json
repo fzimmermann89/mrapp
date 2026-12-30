@@ -18,6 +18,7 @@
     "@tanstack/react-query": "^5.90.20",
     "@typefox/pyright-browser": "^1.1.299",
     "clsx": "^2.1.1",
+    "dompurify": "^3.5.0",
     "fflate": "^0.8.2",
     "lucide-react": "^0.563.0",
     "monaco-editor": "^0.55.1",
@@ -41,5 +42,8 @@
     "tailwindcss": "^4.1.18",
     "typescript": "~5.9.3",
     "vite": "^7.2.4"
+  },
+  "overrides": {
+    "dompurify": "$dompurify"
   }
 }
