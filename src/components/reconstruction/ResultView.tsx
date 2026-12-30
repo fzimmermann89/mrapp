@@ -1,16 +1,21 @@
-import { Activity, useState, type ReactNode } from "react";
+import { Activity, lazy, Suspense, useState, type ReactNode } from "react";
 import { Download, ChevronDown, Loader2, AlertCircle } from "lucide-react";
-import { zipSync } from "fflate";
 import { call } from "@/api/client";
 import { JobsButton } from "@/components/layout/MainLayout";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { optionLabel } from "@/components/algorithms/registry";
-import { VolumeViewer } from "@/components/viewer/VolumeViewer";
-import { KSpaceViewer } from "@/components/viewer/KSpaceViewer";
 import type { AlgorithmInfo, Params } from "@/algorithms/schema";
 import type { InputInfo, Progress, ResultInfo } from "@/worker/protocol";
+
+const VolumeViewer = lazy(() => import("@/components/viewer/VolumeViewer").then((m) => ({ default: m.VolumeViewer })));
+const KSpaceViewer = lazy(() => import("@/components/viewer/KSpaceViewer").then((m) => ({ default: m.KSpaceViewer })));
 
 /** The state of the reconstruction. The ids name the measurement and the result in the queries of the viewers. */
 export interface Reconstruction {
@@ -61,6 +66,7 @@ const dicomName = (index: number) => `IM${String(index + 1).padStart(5, "0")}.dc
 /** Save the result as DICOM files in one uncompressed zip archive. */
 async function downloadDicom(name: string) {
   const files = await call("dicom", { name });
+  const { zipSync } = await import("fflate");
   const archive = zipSync(Object.fromEntries(files.map((file, index) => [dicomName(index), file])), { level: 0 });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([archive], { type: "application/zip" }));
@@ -84,7 +90,17 @@ async function saveDicom(name: string) {
   }
 }
 
-export function ResultView({ algorithms, engine, input, hasFile, reconstruction, progress, raw, onRaw, onCancel }: Props) {
+export function ResultView({
+  algorithms,
+  engine,
+  input,
+  hasFile,
+  reconstruction,
+  progress,
+  raw,
+  onRaw,
+  onCancel,
+}: Props) {
   const { name, params, status, result, error } = reconstruction;
   const [exportError, setExportError] = useState("");
   const save = (write: (name: string) => Promise<void>) => {
@@ -115,7 +131,10 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
         {status !== "idle" && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span tabIndex={0} className="shrink-0 max-w-[45%] truncate cursor-help hover:text-[var(--color-foreground)]">
+              <span
+                tabIndex={0}
+                className="shrink-0 max-w-[45%] truncate cursor-help hover:text-[var(--color-foreground)]"
+              >
                 {algorithmInfo?.name}
               </span>
             </TooltipTrigger>
@@ -225,23 +244,32 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
           <AlertCircle className="h-6 w-6" />
           <p className="text-sm font-medium">{failure.title}</p>
           <div className="w-full max-w-2xl mt-2 bg-[var(--color-destructive)]/5 rounded border border-[var(--color-destructive)]/20 p-3 overflow-auto max-h-[50vh]">
-            <pre className="text-xs font-mono whitespace-pre-wrap break-all text-[var(--color-destructive)]">{failure.text}</pre>
+            <pre className="text-xs font-mono whitespace-pre-wrap break-all text-[var(--color-destructive)]">
+              {failure.text}
+            </pre>
           </div>
         </div>
       ) : (
         <div className="h-full flex flex-col items-center justify-center text-center text-[var(--color-muted-foreground)] p-6 gap-2">
-          {hasFile && !measurement && <Loader2 className="h-6 w-6 animate-spin" />}
+          {!engine && (
+            <progress
+              aria-label="Runtime startup"
+              className="h-2 w-64 max-w-full accent-brand"
+              value={progress?.completed}
+              max={progress?.total}
+            />
+          )}
+          {engine && hasFile && !measurement && <Loader2 className="h-6 w-6 animate-spin" />}
           <p role="status" className="text-sm">
             {measurement
               ? `Loaded ${formats[measurement.format]} k-space ${measurement.shape.map((size, i) => `${size}${axes[i - measurement.shape.length + 4] ?? ""}`).join(" × ")}`
-              : hasFile
-                ? engine
+              : !engine
+                ? (progress?.stage ?? "Starting Python…")
+                : hasFile
                   ? "Reading the file"
-                  : "Loading Python, PyTorch and MR2…"
-                : engine
-                  ? "Choose a measurement file to reconstruct"
-                  : "Loading Python, PyTorch and MR2…"}
+                  : "Choose a measurement file to reconstruct"}
           </p>
+          {!engine && <p className="text-xs">You can set up the reconstruction while Python loads.</p>}
           {!hasFile && (
             <>
               <p className="max-w-sm text-xs">
@@ -260,19 +288,21 @@ export function ResultView({ algorithms, engine, input, hasFile, reconstruction,
 
   return (
     <div className="h-full flex flex-col @container/job" data-status={status} data-shape={result?.shape.join()}>
-      {result && (
-        <Activity mode={showImage ? "visible" : "hidden"}>
-          <VolumeViewer
-            key={result.id}
-            id={result.id}
-            resultShape={result.shape}
-            renderHeader={showImage ? renderHeader : () => null}
-          />
-        </Activity>
-      )}
-      {!showImage && !showRaw && renderHeader()}
-      {showRaw && <KSpaceViewer key={measurement.id} jobId={measurement.id} renderHeader={renderHeader} />}
-      {!showImage && !showRaw && renderStatus()}
+      <Suspense fallback={<p className="p-4">Loading viewer…</p>}>
+        {result && (
+          <Activity mode={showImage ? "visible" : "hidden"}>
+            <VolumeViewer
+              key={result.id}
+              id={result.id}
+              resultShape={result.shape}
+              renderHeader={showImage ? renderHeader : () => null}
+            />
+          </Activity>
+        )}
+        {!showImage && !showRaw && renderHeader()}
+        {showRaw && <KSpaceViewer key={measurement.id} jobId={measurement.id} renderHeader={renderHeader} />}
+        {!showImage && !showRaw && renderStatus()}
+      </Suspense>
     </div>
   );
 }

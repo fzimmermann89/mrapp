@@ -7,3 +7,4 @@ public/pyright*
 public/typeshed*
 public/libraries.json
 src/algorithms/catalog.json
+public/torch/modules.zip

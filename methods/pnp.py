@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from mr2.data import IData, KData
 
 name = "PnP-ADMM"
+assets = ("modl-fastmri.f32",)
 
 
 @dataclass(frozen=True)

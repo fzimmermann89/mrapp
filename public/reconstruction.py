@@ -43,7 +43,12 @@ def solve(recon, kdata: "KData", params: ReconstructionParams) -> "IData":
 def method(key, source):
     module = ModuleType(key)
     exec(compile(source, f"{key}.py", "exec"), module.__dict__)
-    if not callable(module.run) or not issubclass(module.Params, ReconstructionParams):
+    params = getattr(module, "Params", None)
+    if (
+        not callable(getattr(module, "run", None))
+        or not isinstance(params, type)
+        or not issubclass(params, ReconstructionParams)
+    ):
         raise TypeError(
             "Define Params derived from ReconstructionParams and a run function."
         )
@@ -52,13 +57,17 @@ def method(key, source):
 
 def describe(key, source):
     module = method(key, source)
-    if not isinstance(module.name, str) or not module.name.strip():
+    if not isinstance(getattr(module, "name", None), str) or not module.name.strip():
         raise ValueError("Give the method a name.")
     params = module.Params()
     settings = []
     defaults = {"algorithm": key}
     for item in fields(params):
         value = getattr(params, item.name)
+        if type(value) not in (str, int, float, bool) or item.name == "algorithm":
+            raise ValueError(
+                f"Invalid parameter {item.name!r}. Use a non-reserved name and a str, int, float or bool default."
+            )
         defaults[item.name] = value
         info = dict(item.metadata)
         if "labels" in info:

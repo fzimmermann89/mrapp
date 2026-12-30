@@ -71,6 +71,8 @@ export interface Trajectory {
 
 export interface Progress {
   stage: string;
+  completed?: number;
+  total?: number;
   iteration?: number;
   iterations?: number;
 }

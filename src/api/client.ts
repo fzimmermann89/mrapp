@@ -13,6 +13,9 @@ let onProgress: (progress: Progress) => void = () => {};
 /** Receive the progress reports of the running reconstruction. */
 export function listen(listener: typeof onProgress) {
   onProgress = listener;
+  return () => {
+    onProgress = () => {};
+  };
 }
 
 export function call<K extends keyof Requests>(type: K, args: Requests[K][0]): Promise<Requests[K][1]> {
@@ -48,7 +51,13 @@ export function start(backend: Backend) {
 // The viewers name what they show by an id, which is part of the keys of their queries: the worker holds one
 // measurement and one result, and a new id marks that they changed.
 
-export async function fetchSlice(_id: string, orientation: Orientation, index: number, batch: number[], display: Display) {
+export async function fetchSlice(
+  _id: string,
+  orientation: Orientation,
+  index: number,
+  batch: number[],
+  display: Display,
+) {
   const { data, shape } = await call("slice", { orientation, index, batch, display });
   return { data, metadata: { shape } };
 }

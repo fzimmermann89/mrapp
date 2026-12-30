@@ -3,6 +3,16 @@ import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 import { BrowserMessageReader, BrowserMessageWriter, createMessageConnection } from "vscode-jsonrpc/browser";
 import type { CompletionList, CompletionItem, Diagnostic, Hover } from "vscode-languageserver-types";
 
+let libraries: Promise<unknown> | undefined;
+function loadLibraries() {
+  return (libraries ??= fetch("./libraries.json")
+    .then((response) => response.json())
+    .catch((error) => {
+      libraries = undefined;
+      throw error;
+    }));
+}
+
 const position = (p: monaco.Position) => ({ line: p.lineNumber - 1, character: p.column - 1 });
 
 /** One local language server per open editor. All paths are in Pyright's in-memory workspace. */
@@ -25,27 +35,30 @@ export function connect(model: monaco.editor.ITextModel, status: (message: strin
     items.map(({ section }) => (section === "python.analysis" ? settings : {})),
   );
   rpc.onRequest("client/registerCapability", () => null);
-  rpc.onNotification("textDocument/publishDiagnostics", (msg: { uri: string; diagnostics: Diagnostic[]; version?: number }) => {
-    if (msg.uri !== uri || disposed || (msg.version != null && msg.version !== model.getVersionId())) return;
-    monaco.editor.setModelMarkers(
-      model,
-      "pyright",
-      msg.diagnostics.map(({ range, message, severity }) => ({
-        startLineNumber: range.start.line + 1,
-        startColumn: range.start.character + 1,
-        endLineNumber: range.end.line + 1,
-        endColumn: range.end.character + 1,
-        message: typeof message === "string" ? message : message.value,
-        source: "Pyright",
-        severity: severity === 1 ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
-      })),
-    );
-    status("Pyright · " + msg.diagnostics.length + (msg.diagnostics.length === 1 ? " problem" : " problems"));
-  });
+  rpc.onNotification(
+    "textDocument/publishDiagnostics",
+    (msg: { uri: string; diagnostics: Diagnostic[]; version?: number }) => {
+      if (msg.uri !== uri || disposed || (msg.version != null && msg.version !== model.getVersionId())) return;
+      monaco.editor.setModelMarkers(
+        model,
+        "pyright",
+        msg.diagnostics.map(({ range, message, severity }) => ({
+          startLineNumber: range.start.line + 1,
+          startColumn: range.start.character + 1,
+          endLineNumber: range.end.line + 1,
+          endColumn: range.end.character + 1,
+          message: typeof message === "string" ? message : message.value,
+          source: "Pyright",
+          severity: severity === 1 ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+        })),
+      );
+      status("Pyright · " + msg.diagnostics.length + (msg.diagnostics.length === 1 ? " problem" : " problems"));
+    },
+  );
   rpc.listen();
   worker.onerror = () => status("Pyright unavailable");
   async function start() {
-    const files = await (await fetch("./libraries.json")).json();
+    const files = await loadLibraries();
     if (disposed) return;
     await rpc.sendRequest("initialize", {
       processId: null,
@@ -96,7 +109,10 @@ export function connect(model: monaco.editor.ITextModel, status: (message: strin
       monaco.languages.registerHoverProvider("python", {
         async provideHover(doc, p) {
           if (doc !== model) return;
-          const reply = await rpc.sendRequest<Hover | null>("textDocument/hover", { textDocument, position: position(p) });
+          const reply = await rpc.sendRequest<Hover | null>("textDocument/hover", {
+            textDocument,
+            position: position(p),
+          });
           if (!reply || disposed) return;
           const parts = Array.isArray(reply.contents) ? reply.contents : [reply.contents];
           return { contents: parts.map((item) => ({ value: typeof item === "string" ? item : item.value })) };

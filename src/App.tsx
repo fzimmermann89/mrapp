@@ -1,4 +1,4 @@
-import { originals, sourceFor, saveSource, catalogFor, paramsFor } from "@/algorithms/methods";
+import { originals, sourceFor, saveSource, catalogFor, paramsFor, newMethod, removeMethod } from "@/algorithms/methods";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { call, listen, start } from "@/api/client";
@@ -22,17 +22,26 @@ type Keyed<T> = (T & { key: string }) | undefined;
 
 type Engine = Requests["init"][1];
 
-const engineLabel = ({ backend }: Engine) => (backend === "gpu" ? "MR2 · PyTorch · WebGPU" : "MR2 · PyTorch · Wasm CPU");
+const engineLabel = ({ backend }: Engine) =>
+  backend === "gpu" ? "MR2 · PyTorch · WebGPU" : "MR2 · PyTorch · Wasm CPU";
 
-function Workspace({ engine: first }: { engine: Engine }) {
-  const [algorithms, setAlgorithms] = useState(() => catalogFor(first.backend));
-  const [editing, setEditing] = useState<string>();
+export function App() {
+  const preferred: Backend = navigator.gpu ? "gpu" : "cpu";
+  const [algorithms, setAlgorithms] = useState(() => catalogFor(preferred));
+  const [editing, setEditing] = useState<{ id: string; source: string }>();
+  const create = (source: string) =>
+    setEditing(
+      newMethod(
+        source,
+        algorithms.map((item) => item.name),
+      ),
+    );
   const form = useForm<FormValues>({ defaultValues: { name: "", params: algorithms[0].default_params } });
   const device = useWatch({ control: form.control, name: "params.device" }) as Backend;
   const trajectory = useWatch({ control: form.control, name: "params.trajectory_calculator" }) as string;
   const [selected, setSelected] = useState<{ file: File; id: number }>();
   // the worker and its number: a canceled reconstruction ends with it, and a run on another device starts with a new one
-  const [worker, setWorker] = useState({ backend: first.backend, count: 0 });
+  const [worker, setWorker] = useState({ backend: preferred, count: 0 });
   const [started, setStarted] = useState<Keyed<{ label: string } | { error: string }>>();
   const [loaded, setLoaded] = useState<Keyed<(InputInfo & { id: string }) | { error: string }>>();
   const [reconstructed, setReconstructed] = useState<Keyed<Reconstruction>>();
@@ -56,8 +65,21 @@ function Workspace({ engine: first }: { engine: Engine }) {
   useEffect(() => {
     if (started?.key === engineKey) return;
     let current = true;
-    start(worker.backend).then(
-      (reply) => current && setStarted({ key: engineKey, label: engineLabel(reply) }),
+    setProgress(undefined);
+    async function boot() {
+      if (!worker.count && worker.backend === "gpu") {
+        const adapter = await navigator.gpu.requestAdapter().catch(() => null);
+        if (!current) return;
+        if (!adapter) {
+          form.setValue("params.device", "cpu");
+          setWorker({ backend: "cpu", count: 0 });
+          return;
+        }
+      }
+      return start(worker.backend);
+    }
+    boot().then(
+      (reply) => current && reply && setStarted({ key: engineKey, label: engineLabel(reply) }),
       (error: Error) => current && setStarted({ key: engineKey, error: error.message }),
     );
     return () => {
@@ -95,13 +117,19 @@ function Workspace({ engine: first }: { engine: Engine }) {
   });
 
   const restart = (backend: Backend) => setWorker({ backend, count: worker.count + 1 });
-  const cancel = () => restart(worker.backend);
+  const waiting = queued === worker.count && !input;
+  const cancel = () => (waiting ? setQueued(undefined) : restart(worker.backend));
   // the device setting takes effect with the next reconstruction, so that the result stays until then
   const failed = reconstruction.error ?? (input && "error" in input ? input.error : "");
   // a GPU that failed may be lost for the worker, so the next reconstruction starts another one
-  const stale = device !== worker.backend || failed.startsWith("The GPU failed");
+  const stale =
+    device !== worker.backend ||
+    /WebGPU (error|device lost)|The GPU failed/i.test(failed) ||
+    !!(engine && "error" in engine);
   useEffect(() => {
-    if (queued === worker.count && input && "id" in input) void run();
+    if (queued !== worker.count || !input) return;
+    setQueued(undefined);
+    if ("id" in input) void run();
   });
   return (
     <FormProvider {...form}>
@@ -109,13 +137,23 @@ function Workspace({ engine: first }: { engine: Engine }) {
         sidebar={
           <ReconstructionForm
             algorithms={algorithms}
-            onEdit={setEditing}
+            onEdit={(id) => setEditing({ id, source: sourceFor(id) })}
+            onNew={(id) => create(sourceFor(id))}
+            startup={
+              !engine
+                ? (progress ?? { stage: "Starting Python" })
+                : selected && !input
+                  ? { stage: "Reading measurement" }
+                  : undefined
+            }
             file={selected?.file ?? null}
             onFile={(file) => setSelected({ file, id: ++count })}
-            ready={!!selected && !running && (stale || (!!input && "id" in input))}
-            running={running}
+            ready={!!selected && (stale || !input || "id" in input)}
+            running={running || waiting}
             onCancel={cancel}
             onSubmit={() => {
+              if (!selected || waiting || running) return;
+              if (!stale && !input) return setQueued(worker.count);
               if (!stale) return void run();
               restart(device);
               setQueued(worker.count + 1);
@@ -136,16 +174,40 @@ function Workspace({ engine: first }: { engine: Engine }) {
         />
       </MainLayout>
       {editing && (
-        <Suspense fallback={<p>Loading editor…</p>}>
+        <Suspense
+          fallback={
+            <p role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/70 text-white">
+              Loading editor…
+            </p>
+          }
+        >
           <Editor
-            id={editing}
-            original={originals[editing]}
-            source={sourceFor(editing)}
+            key={editing.id}
+            id={editing.id}
+            original={originals[editing.id]}
+            source={editing.source}
+            title={algorithms.find((item) => item.id === editing.id)?.name}
+            loading={!engine ? (progress?.stage ?? "Starting Python") : undefined}
+            onNew={create}
+            onDelete={() => {
+              removeMethod(editing.id);
+              setAlgorithms((items) => items.filter((item) => item.id !== editing.id));
+              form.setValue("params", paramsFor(algorithms[0], form.getValues("params")));
+              setEditing(undefined);
+            }}
             onClose={() => setEditing(undefined)}
             onSave={async (source) => {
-              const method = await call("describe", { key: editing, source });
+              if (engine && "error" in engine) throw Error(engine.error);
+              const method = await call("describe", { key: editing.id, source });
+              if (algorithms.some((item) => item.id !== editing.id && item.name === method.name)) {
+                throw Error("Choose a different Python name. A method with that name already exists.");
+              }
               saveSource(method, source);
-              setAlgorithms((items) => items.map((item) => (item.id === editing ? method : item)));
+              setAlgorithms((items) =>
+                items.some((item) => item.id === method.id)
+                  ? items.map((item) => (item.id === method.id ? method : item))
+                  : [...items, method],
+              );
               form.setValue("params", paramsFor(method, form.getValues("params")));
               setEditing(undefined);
             }}
@@ -154,16 +216,4 @@ function Workspace({ engine: first }: { engine: Engine }) {
       )}
     </FormProvider>
   );
-}
-
-export function App() {
-  const [backend, setBackend] = useState<Backend>();
-  useEffect(() => {
-    async function choose() {
-      const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
-      setBackend(adapter ? "gpu" : "cpu");
-    }
-    void choose();
-  }, []);
-  return backend ? <Workspace engine={{ backend }} /> : <p className="p-6">Starting MRapp…</p>;
 }

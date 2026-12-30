@@ -10,7 +10,7 @@ async function text(path) {
 async function request(action, args) {
   py.globals.set("_action", action);
   py.globals.set("_payload", JSON.stringify(args));
-  const result = await py.runPythonAsync("request(_action, _payload)");
+  const result = await py.runPythonAsync("await request(_action, _payload)");
   try {
     return result.toJs({ dict_converter: Object.fromEntries, create_pyproxies: false });
   } finally {
@@ -21,13 +21,17 @@ async function request(action, args) {
 async function handle(type, args) {
   if (type === "init") {
     const backend = args.backend;
-    const runtime = await loadTorch({ mode: backend === "gpu" ? "native" : "cpu", lab: true });
-    py = runtime.py;
-    const weights = await fetch("./modl-fastmri.f32");
-    if (!weights.ok) throw Error("Missing MoDL weights");
-    py.FS.writeFile("modl-fastmri.f32", new Uint8Array(await weights.arrayBuffer()));
-    py.FS.writeFile("reconstruction.py", await text("reconstruction.py"));
-    await py.runPythonAsync(await text("session.py"));
+    const report = (stage, completed) => postMessage({ progress: { stage, completed, total: 5 } });
+    report("Loading Python and packages", 0);
+    const [runtime, reconstruction, session] = await Promise.all([
+      loadTorch(backend === "gpu", report),
+      text("reconstruction.py"),
+      text("session.py"),
+    ]);
+    py = runtime;
+    report("Importing MR2", 4);
+    py.FS.writeFile("reconstruction.py", reconstruction);
+    await py.runPythonAsync(session);
     return { backend };
   }
   if (type === "load") {
@@ -39,6 +43,9 @@ async function handle(type, args) {
     } finally {
       py.FS.unlink(path);
     }
+  }
+  if (type === "run" || type === "describe") {
+    await py.loadPackagesFromImports(args.source);
   }
   if (type === "run") postMessage({ progress: { stage: "Running MR2" } });
   return request(type, args);

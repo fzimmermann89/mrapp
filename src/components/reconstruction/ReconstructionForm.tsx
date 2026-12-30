@@ -1,3 +1,4 @@
+import type { Progress } from "@/worker/protocol";
 import { paramsFor } from "@/algorithms/methods";
 import { useEffect, useRef, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
@@ -17,6 +18,8 @@ export interface FormValues {
 
 interface Props {
   algorithms: AlgorithmInfo[];
+  startup?: Progress;
+  onNew: (id: string) => void;
   onEdit: (id: string) => void;
   file: File | null;
   onFile: (file: File) => void;
@@ -27,7 +30,18 @@ interface Props {
   onSubmit: () => void;
 }
 
-export function ReconstructionForm({ algorithms, onEdit, file, onFile, ready, running, onCancel, onSubmit }: Props) {
+export function ReconstructionForm({
+  algorithms,
+  onEdit,
+  onNew,
+  startup,
+  file,
+  onFile,
+  ready,
+  running,
+  onCancel,
+  onSubmit,
+}: Props) {
   const [link, setLink] = useState("");
   const [download, setDownload] = useState<AbortController | null>(null);
   const [downloadError, setDownloadError] = useState("");
@@ -63,7 +77,9 @@ export function ReconstructionForm({ algorithms, onEdit, file, onFile, ready, ru
     return () => controller.abort();
   });
 
-  async function fetchMeasurement(get: (signal: AbortSignal) => Promise<File> = (signal) => downloadZenodoFile(link, signal)) {
+  async function fetchMeasurement(
+    get: (signal: AbortSignal) => Promise<File> = (signal) => downloadZenodoFile(link, signal),
+  ) {
     const controller = new AbortController();
     setDownload(controller);
     setDownloadError("");
@@ -97,17 +113,28 @@ export function ReconstructionForm({ algorithms, onEdit, file, onFile, ready, ru
         <div className="sticky top-0 z-10 -mx-4 -mt-4 flex flex-col gap-2 bg-[var(--color-sidebar)] px-4 py-3 @sm:flex-row @sm:items-center @sm:justify-between">
           <h2 className="text-lg font-semibold">Reconstruction</h2>
           {running ? (
-            <Button type="button" variant="outline" onClick={onCancel} className="w-full @sm:w-44">
+            <Button key="cancel" type="button" variant="outline" onClick={onCancel} className="w-full @sm:w-44">
               <Loader2 className="h-4 w-4 animate-spin mr-2" />
               Cancel
             </Button>
           ) : (
-            <Button type="submit" disabled={!ready || !algorithmInfo} className="w-full @sm:w-44">
+            <Button key="run" type="submit" disabled={!ready || !algorithmInfo} className="w-full @sm:w-44">
               Run reconstruction
             </Button>
           )}
         </div>
 
+        {startup && (
+          <div className="space-y-1 text-xs text-[var(--color-muted-foreground)]">
+            <div role="status">{startup.stage}</div>
+            <progress
+              aria-label="Loading reconstruction tools"
+              className="block h-1.5 w-full accent-brand"
+              value={startup.completed}
+              max={startup.total}
+            />
+          </div>
+        )}
         <fieldset disabled={running} className="min-w-0 space-y-3">
           <input
             ref={fileInputRef}
@@ -171,17 +198,22 @@ export function ReconstructionForm({ algorithms, onEdit, file, onFile, ready, ru
           )}
 
           <div className="space-y-1.5">
-            <Label htmlFor="name">Name</Label>
+            <Label htmlFor="name">Output name</Label>
             <Input id="name" {...register("name")} placeholder="Defaults to the file name" />
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <Label htmlFor="algorithm">Reconstruction method</Label>
               {algorithmInfo && (
-                <Button type="button" variant="outline" onClick={() => onEdit(algorithmInfo.id)}>
-                  Edit Python
-                </Button>
+                <div className="flex gap-1">
+                  <Button type="button" size="sm" variant="outline" onClick={() => onEdit(algorithmInfo.id)}>
+                    Edit Python
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => onNew(algorithmInfo.id)}>
+                    New method
+                  </Button>
+                </div>
               )}
             </div>
             <Select value={algorithmInfo?.id ?? ""} onValueChange={handleAlgorithmChange}>
@@ -192,11 +224,14 @@ export function ReconstructionForm({ algorithms, onEdit, file, onFile, ready, ru
                 {algorithms.map((alg) => (
                   <SelectItem key={alg.id} value={alg.id}>
                     {alg.name}
+                    {alg.id.startsWith("local_") ? " · Local" : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {algorithmInfo && <p className="min-h-8 text-xs text-[var(--color-muted-foreground)]">{algorithmInfo.description}</p>}
+            {algorithmInfo && (
+              <p className="min-h-8 text-xs text-[var(--color-muted-foreground)]">{algorithmInfo.description}</p>
+            )}
           </div>
 
           {algorithmInfo && (

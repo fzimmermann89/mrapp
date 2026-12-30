@@ -7,7 +7,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 assets = Path("public")
 runtime = assets / "torch/runtime"
@@ -32,26 +32,31 @@ def include(name):
             include(dep)
 
 
-for name in [
+startup = [
     "libopenblas",
     "numpy",
     "sympy",
-    "networkx",
-    "fsspec",
-    "jinja2",
     "typing-extensions",
+    "packaging",
     "requests",
-    "setuptools",
-    "matplotlib",
+    "pillow",
     "h5py",
     "pywavelets",
     "scipy",
-]:
+]
+for name in startup:
+    include(name)
+initial = list(packages.values())
+# Edited methods may import these packages. Stage them for on-demand loading.
+for name in ["networkx", "fsspec", "jinja2", "setuptools", "matplotlib"]:
     include(name)
 
 
 def download(pkg):
     path = runtime / pkg["file_name"]
+    if pkg["name"] == "scipy":
+        path = Path("node_modules/.cache") / path.name
+        path.parent.mkdir(exist_ok=True)
 
     def valid():
         return (
@@ -68,6 +73,45 @@ def download(pkg):
 
 with ThreadPoolExecutor(5) as pool:
     list(pool.map(download, packages.values()))
+
+
+# Keep the editor's source files and runtime code, omit upstream test datasets.
+def runtime_archive(source, target):
+    with ZipFile(source) as src, ZipFile(target, "w", ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            if "tests" in info.filename.split("/"):
+                continue
+            data = src.read(info)
+            if info.filename.endswith(".dist-info/RECORD"):
+                data = b"".join(
+                    line
+                    for line in data.splitlines(True)
+                    if b"/tests/" not in line.split(b",", 1)[0]
+                )
+            dst.writestr(info, data)
+
+
+runtime_archive(Path("tools/vendor/modules.zip"), assets / "torch/modules.zip")
+scipy = packages["scipy"]
+wheel = runtime / scipy["file_name"]
+runtime_archive(Path("node_modules/.cache") / wheel.name, wheel)
+scipy["sha256"] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+(runtime / "pyodide-lock.json").write_text(json.dumps(lock))
+
+# File sizes count decoded assets, including cache hits, not network transfer bytes.
+torch = json.loads((runtime / "torch.json").read_text())
+resources = [p["file_name"] for p in initial] + [
+    torch,
+    "pyodide.asm.wasm",
+    "pyodide.asm.mjs",
+    "python_stdlib.zip",
+]
+manifest = dict(
+    packages=startup,
+    wheel=torch,
+    sizes={file: (runtime / file).stat().st_size for file in resources},
+)
+(runtime / "startup.json").write_text(json.dumps(manifest))
 
 for file in Path("node_modules/@typefox/pyright-browser/dist").glob("*.LICENSE.txt"):
     shutil.copy(file, assets)

@@ -15,6 +15,7 @@ from mr2.data.traj_calculators import (
 )
 from reconstruction import describe, method
 from tqdm import tqdm
+from pyodide.http import pyfetch
 
 tqdm.monitor_interval = 0
 
@@ -33,12 +34,24 @@ def load(path, trajectory):
     return dict(format=kind, shape=list(raw.data.shape))
 
 
+async def run(params, source):
+    module = method(params.pop("algorithm"), source)
+    for asset in getattr(module, "assets", ()):
+        path = Path(asset)
+        if path.name != asset:
+            raise ValueError("Method assets must be local filenames")
+        if not path.exists():
+            response = await pyfetch(asset)
+            response.raise_for_status()
+            path.write_bytes(await response.bytes())
+    return reconstruct(module, params)
+
+
 @torch.no_grad()
-def run(params, source):
+def reconstruct(module, params):
     global image
     start = time.perf_counter()
     image = None
-    module = method(params.pop("algorithm"), source)
     result = module.run(raw.clone(), module.Params(**params))
     if not isinstance(result, IData):
         raise TypeError("run must return MR2 IData")
@@ -174,10 +187,12 @@ def dicom(name):
         return [p.read_bytes() for p in sorted(Path(folder).iterdir()) if p.is_file()]
 
 
-def request(action, payload):
+async def request(action, payload):
+    args = json.loads(payload)
+    if action == "run":
+        return await run(**args)
     actions = dict(
         load=load,
-        run=run,
         slice=plane,
         stats=stats,
         kspace=kspace,
@@ -185,4 +200,4 @@ def request(action, payload):
         dicom=dicom,
         describe=describe,
     )
-    return actions[action](**json.loads(payload))
+    return actions[action](**args)
