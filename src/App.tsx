@@ -17,8 +17,8 @@ type Keyed<T> = (T & { key: string }) | undefined;
 
 type Engine = Requests["init"][1];
 
-const engineLabel = ({ backend }: Engine) =>
-  backend === "gpu" ? "MR2 · PyTorch · WebGPU" : "MR2 · PyTorch · Wasm CPU";
+const engineLabel = (device: unknown) =>
+  device === "gpu" ? "MR2 · PyTorch · WebGPU" : "MR2 · PyTorch · Wasm CPU";
 
 export function App() {
   const preferred: Backend = navigator.gpu ? "gpu" : "cpu";
@@ -37,9 +37,9 @@ export function App() {
   const [selected, setSelected] = useState<InputFiles & { id: number }>();
   const needsSequence = trajectory === "pulseq" && !selected?.file.name.toLowerCase().endsWith(".mr2");
   const missingSequence = needsSequence && !selected?.pulseq;
-  // the worker and its number: a canceled reconstruction ends with it, and a run on another device starts with a new one
+  // the worker and its number: a canceled reconstruction ends with it, while normal runs reuse it
   const [worker, setWorker] = useState({ backend: preferred, count: 0 });
-  const [started, setStarted] = useState<Keyed<{ label: string } | { error: string }>>();
+  const [started, setStarted] = useState<Keyed<Engine | { error: string }>>();
   const [loaded, setLoaded] = useState<Keyed<(InputInfo & { id: string }) | { error: string }>>();
   const [reconstructed, setReconstructed] = useState<Keyed<Reconstruction>>();
   const [progress, setProgress] = useState<Progress>();
@@ -77,7 +77,7 @@ export function App() {
       return start(worker.backend);
     }
     boot().then(
-      (reply) => current && reply && setStarted({ key: engineKey, label: engineLabel(reply) }),
+      (reply) => current && reply && setStarted({ key: engineKey, ...reply }),
       (error: Error) => current && setStarted({ key: engineKey, error: error.message }),
     );
     return () => {
@@ -85,7 +85,7 @@ export function App() {
     };
   }, [worker, engineKey, started]);
 
-  const engineReady = !!engine && "label" in engine;
+  const engineReady = !!engine && "backend" in engine;
   useEffect(() => {
     if (!engineReady || !selected || missingSequence) return;
     let current = true;
@@ -131,9 +131,10 @@ export function App() {
   };
   // the device setting takes effect with the next reconstruction, so that the result stays until then
   const failed = reconstruction.error ?? (input && "error" in input ? input.error : "");
-  // a GPU that failed may be lost for the worker, so the next reconstruction starts another one
+  // A WebGPU-enabled PyTorch interpreter can also run CPU methods.
+  // Replace the worker if its GPU device was lost.
   const stale =
-    device !== worker.backend ||
+    (device === "gpu" && worker.backend === "cpu") ||
     /WebGPU (error|device lost)|The GPU failed/i.test(failed) ||
     !!(engine && "error" in engine);
   useEffect(() => {
@@ -197,7 +198,11 @@ export function App() {
       >
         <ResultView
           algorithms={algorithms}
-          engine={engine && "label" in engine ? engine.label : undefined}
+          engine={
+            engineReady
+              ? engineLabel(reconstruction.status === "idle" ? device : reconstruction.params.device)
+              : undefined
+          }
           input={input}
           onSettings={() => setShowViewer(false)}
           reconstruction={reconstruction}

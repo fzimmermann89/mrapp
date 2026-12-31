@@ -5,6 +5,10 @@ import { unzipSync } from "fflate";
 import { browser, pageFor } from "./browser.mjs";
 const page = await pageFor("dist");
 const requests = [];
+const workers = [];
+page.on("worker", (worker) => {
+  if (worker.url().endsWith("/worker.js")) workers.push(worker);
+});
 page.context().on("request", (request) => requests.push(request.url()));
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
@@ -69,6 +73,26 @@ try {
   assert.match(script, /My method 1/);
   assert.match(script, /brain\.h5/);
   assert.deepEqual(await download("Input file", "brain.h5"), await readFile("public/demo/brain.h5"));
+  // A CPU-only method must reuse the loaded interpreter and measurement.
+  const workerCount = workers.length;
+  const before = requests.length;
+  const device = page.locator('[id="params.device"]');
+  const originalDevice = await device.innerText();
+  for (const name of ["Gaussian splat", "Edited method"]) {
+    await page.locator("#algorithm").click();
+    await page.getByRole("option", { name: new RegExp("^" + name) }).click();
+    if (name === "Gaussian splat") {
+      assert.equal(await device.innerText(), "CPU (Wasm)");
+      await page.locator('[id="params.iterations"]').fill("2");
+    } else {
+      assert.equal(await device.innerText(), originalDevice);
+    }
+    await button("Run reconstruction").click();
+    await page.locator("[data-status=finished] .job-meta").getByText(name, { exact: true }).waitFor({ timeout: 30000 });
+    await page.getByLabel("YX image").first().waitFor();
+  }
+  assert.equal(workers.length, workerCount);
+  assert.deepEqual(requests.slice(before).filter((url) => url.includes("/torch/")), []);
   await button("K-space").click();
   await page.getByLabel("Raw K-space").waitFor();
   assert.equal(await page.getByLabel("K-space layout").count(), 0);

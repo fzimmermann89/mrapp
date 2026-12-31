@@ -98,11 +98,17 @@ export function ReconstructionForm({
     }
   }
 
+  // A method with only one supported device should not change the user's preference.
+  const preferredDevice = useRef<unknown>(undefined);
   function handleAlgorithmChange(id: string) {
     if (id === "new" && algorithmInfo) return onNew(algorithmInfo.id);
     const algorithm = algorithms.find((item) => item.id === id);
     if (!algorithm) return;
-    setValue("params", paramsFor(algorithm, getValues("params")), { shouldDirty: true });
+    const previous = getValues("params");
+    const devices = algorithmInfo?.fields.find((field) => field.key === "device")?.enum;
+    if (devices && devices.length > 1) preferredDevice.current = previous.device;
+    const device = preferredDevice.current ?? previous.device;
+    setValue("params", paramsFor(algorithm, { ...previous, device }), { shouldDirty: true });
   }
 
   return (

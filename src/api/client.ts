@@ -26,8 +26,8 @@ export function call<K extends keyof Requests>(type: K, args: Requests[K][0]): P
 }
 
 /**
- * Start a worker on `backend`, or on the best one there is. A worker that is already running is stopped, with all that it holds: this is how a
- * reconstruction is canceled and how the backend is changed. Its open requests fail.
+ * Replace the interpreter on cancellation, failure or when a CPU-only worker needs WebGPU.
+ * Reject requests that belonged to the previous worker.
  */
 export function start(backend: Backend) {
   worker?.terminate();
