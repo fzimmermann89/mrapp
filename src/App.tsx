@@ -12,11 +12,6 @@ const Editor = lazy(() => import("./editor/Editor"));
 // names the measurements and results for the queries of the viewers
 let count = 0;
 
-function closeSettings() {
-  const settings = document.getElementById("jobs");
-  if (settings?.matches(":popover-open")) settings.hidePopover();
-}
-
 /** A value that belongs to the state named by `key` and is void once that changes. */
 type Keyed<T> = (T & { key: string }) | undefined;
 
@@ -46,6 +41,7 @@ export function App() {
   const [loaded, setLoaded] = useState<Keyed<(InputInfo & { id: string }) | { error: string }>>();
   const [reconstructed, setReconstructed] = useState<Keyed<Reconstruction>>();
   const [progress, setProgress] = useState<Progress>();
+  const [showViewer, setShowViewer] = useState(false);
   const [raw, setRaw] = useState(false);
   // the number of the worker that a reconstruction waits for, until the measurement is loaded in it
   const [queued, setQueued] = useState<number>();
@@ -101,7 +97,7 @@ export function App() {
   }, [engineReady, selected, trajectory, inputKey]);
 
   const run = form.handleSubmit(async ({ name, params }) => {
-    closeSettings();
+    setShowViewer(true);
     setRaw(false);
     setQueued(undefined);
     setProgress(undefined);
@@ -118,7 +114,11 @@ export function App() {
 
   const restart = (backend: Backend) => setWorker({ backend, count: worker.count + 1 });
   const waiting = queued === worker.count && !input;
-  const cancel = () => (waiting ? setQueued(undefined) : restart(worker.backend));
+  const cancel = () => {
+    setShowViewer(false);
+    if (waiting) setQueued(undefined);
+    else restart(worker.backend);
+  };
   // the device setting takes effect with the next reconstruction, so that the result stays until then
   const failed = reconstruction.error ?? (input && "error" in input ? input.error : "");
   // a GPU that failed may be lost for the worker, so the next reconstruction starts another one
@@ -134,6 +134,20 @@ export function App() {
   return (
     <FormProvider {...form}>
       <MainLayout
+        viewer={
+          reconstruction.status === "finished"
+            ? "View result"
+            : reconstruction.status !== "idle"
+              ? "Status"
+              : input && "id" in input
+                ? "K-space"
+                : undefined
+        }
+        showViewer={showViewer}
+        onView={() => {
+          setRaw(reconstruction.status === "idle");
+          setShowViewer(true);
+        }}
         sidebar={
           <ReconstructionForm
             algorithms={algorithms}
@@ -147,7 +161,12 @@ export function App() {
                   : undefined
             }
             file={selected?.file ?? null}
-            onFile={(file) => setSelected({ file, id: ++count })}
+            loadError={input && "error" in input ? input.error : undefined}
+            onFile={(file) => {
+              setShowViewer(false);
+              setRaw(false);
+              setSelected({ file, id: ++count });
+            }}
             ready={!!selected && (stale || !input || "id" in input)}
             running={running || waiting}
             onCancel={cancel}
@@ -165,7 +184,7 @@ export function App() {
           algorithms={algorithms}
           engine={engine && "label" in engine ? engine.label : undefined}
           input={input}
-          hasFile={!!selected}
+          onSettings={() => setShowViewer(false)}
           reconstruction={reconstruction}
           progress={progress}
           raw={raw}

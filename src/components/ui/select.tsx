@@ -18,19 +18,13 @@ export const SelectTrigger = ({ children, ...props }: React.ComponentProps<typeo
   </SelectPrimitive.Trigger>
 );
 
-/**
- * Element that the choices are rendered into, by default the body. Choices of a select inside a popover have to
- * be inside it too: outside they are below it, and a tap on them closes it.
- */
-const PortalContainer = React.createContext<HTMLElement | null>(null);
-
-export const SelectContent = ({ children }: { children: React.ReactNode }) => (
-  <SelectPrimitive.Portal container={React.useContext(PortalContainer)}>
+export const SelectContent = ({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) => (
+  <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       position="popper"
       className={cn(
-        "relative z-50 max-h-96 min-w-[8rem] overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-popover)] text-[var(--color-popover-foreground)] shadow-[var(--shadow-md)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
-        "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1"
+        "relative z-50 flex flex-col max-h-[min(24rem,var(--radix-select-content-available-height))] max-w-[calc(100vw-1rem)] min-w-[8rem] overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-popover)] text-[var(--color-popover-foreground)] shadow-[var(--shadow-md)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+        "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
       )}
     >
       <SelectPrimitive.ScrollUpButton className="flex cursor-default items-center justify-center py-1">
@@ -42,6 +36,7 @@ export const SelectContent = ({ children }: { children: React.ReactNode }) => (
       <SelectPrimitive.ScrollDownButton className="flex cursor-default items-center justify-center py-1">
         <ChevronDown className="h-4 w-4" />
       </SelectPrimitive.ScrollDownButton>
+      {footer && <div className="shrink-0 border-t p-1">{footer}</div>}
     </SelectPrimitive.Content>
   </SelectPrimitive.Portal>
 );
@@ -59,5 +54,3 @@ export const SelectItem = ({ children, ...props }: React.ComponentProps<typeof S
     <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
   </SelectPrimitive.Item>
 );
-
-export { PortalContainer };

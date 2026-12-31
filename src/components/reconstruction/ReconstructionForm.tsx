@@ -1,11 +1,12 @@
 import type { Progress } from "@/worker/protocol";
-import { paramsFor } from "@/algorithms/methods";
+import { originals, paramsFor, sourceFor } from "@/algorithms/methods";
 import { useEffect, useRef, useState } from "react";
 import { useFormContext, useWatch } from "react-hook-form";
-import { Upload, Loader2 } from "lucide-react";
+import { Upload, Loader2, CodeXml, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Hint } from "@/components/ui/tooltip";
+import { Label, SettingLabel } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlgorithmFields } from "@/components/algorithms/AlgorithmFields";
 import type { AlgorithmInfo, Params } from "@/algorithms/schema";
@@ -19,6 +20,7 @@ export interface FormValues {
 interface Props {
   algorithms: AlgorithmInfo[];
   startup?: Progress;
+  loadError?: string;
   onNew: (id: string) => void;
   onEdit: (id: string) => void;
   file: File | null;
@@ -35,6 +37,7 @@ export function ReconstructionForm({
   onEdit,
   onNew,
   startup,
+  loadError,
   file,
   onFile,
   ready,
@@ -94,13 +97,14 @@ export function ReconstructionForm({
   }
 
   function handleAlgorithmChange(id: string) {
+    if (id === "new" && algorithmInfo) return onNew(algorithmInfo.id);
     const algorithm = algorithms.find((item) => item.id === id);
     if (!algorithm) return;
     setValue("params", paramsFor(algorithm, getValues("params")), { shouldDirty: true });
   }
 
   return (
-    <div className="@container max-w-xl mx-auto p-4">
+    <div className="@container max-w-xl mx-auto px-4 pt-4">
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -110,31 +114,6 @@ export function ReconstructionForm({
         }}
         className="space-y-3"
       >
-        <div className="sticky top-0 z-10 -mx-4 -mt-4 flex flex-col gap-2 bg-[var(--color-sidebar)] px-4 py-3 @sm:flex-row @sm:items-center @sm:justify-between">
-          <h2 className="text-lg font-semibold">Reconstruction</h2>
-          {running ? (
-            <Button key="cancel" type="button" variant="outline" onClick={onCancel} className="w-full @sm:w-44">
-              <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              Cancel
-            </Button>
-          ) : (
-            <Button key="run" type="submit" disabled={!ready || !algorithmInfo} className="w-full @sm:w-44">
-              Run reconstruction
-            </Button>
-          )}
-        </div>
-
-        {startup && (
-          <div className="space-y-1 text-xs text-[var(--color-muted-foreground)]">
-            <div role="status">{startup.stage}</div>
-            <progress
-              aria-label="Loading reconstruction tools"
-              className="block h-1.5 w-full accent-brand"
-              value={startup.completed}
-              max={startup.total}
-            />
-          </div>
-        )}
         <fieldset disabled={running} className="min-w-0 space-y-3">
           <input
             ref={fileInputRef}
@@ -153,7 +132,7 @@ export function ReconstructionForm({
             className="flex items-center justify-center gap-2 w-full border border-dashed border-[var(--color-input)] rounded-md p-3 text-sm hover:border-brand disabled:pointer-events-none disabled:opacity-50"
           >
             <Upload size={17} className="shrink-0 text-[var(--color-accent)]" />
-            <span className="truncate">{file?.name ?? "Choose or drop an ISMRMRD, Twix or MR2 file"}</span>
+            <span className="truncate">{file?.name ?? "Choose or drop a measurement"}</span>
           </button>
           <div className="flex gap-2">
             <Input
@@ -197,47 +176,87 @@ export function ReconstructionForm({
             </p>
           )}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="name">Output name</Label>
-            <Input id="name" {...register("name")} placeholder="Defaults to the file name" />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <Label htmlFor="algorithm">Reconstruction method</Label>
-              {algorithmInfo && (
-                <div className="flex gap-1">
-                  <Button type="button" size="sm" variant="outline" onClick={() => onEdit(algorithmInfo.id)}>
-                    Edit Python
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" onClick={() => onNew(algorithmInfo.id)}>
-                    New method
-                  </Button>
-                </div>
-              )}
+          {loadError && (
+            <p role="alert" className="text-sm break-words text-[var(--color-destructive)]">
+              {loadError}
+            </p>
+          )}
+          {algorithmInfo && (
+            <div className="space-y-1.5">
+              <SettingLabel htmlFor="algorithm" hint={algorithmInfo.description}>
+                Method
+              </SettingLabel>
+              <div className="flex items-stretch rounded-md border border-[var(--color-input)] shadow-[var(--shadow-sm)] [&>button:first-child]:border-0 [&>button:first-child]:shadow-none [&>button:first-child]:min-w-0">
+                <Select value={algorithmInfo.id} onValueChange={handleAlgorithmChange}>
+                  <SelectTrigger id="algorithm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent
+                    footer={
+                      <SelectItem value="new" textValue={"New from " + algorithmInfo.name}>
+                        <span className="flex items-center gap-1.5 text-[var(--color-accent)]">
+                          <Plus size={15} /> New from {algorithmInfo.name}…
+                        </span>
+                      </SelectItem>
+                    }
+                  >
+                    {algorithms.map((alg) => (
+                      <SelectItem key={alg.id} value={alg.id}>
+                        {alg.name}
+                        {alg.id.startsWith("local_")
+                          ? " · Local"
+                          : sourceFor(alg.id) !== originals[alg.id]
+                            ? " · Edited"
+                            : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Hint text="Edit Python code">
+                  <button
+                    type="button"
+                    aria-label={`Edit ${algorithmInfo.name} code`}
+                    onClick={() => onEdit(algorithmInfo.id)}
+                    className="grid w-11 shrink-0 place-items-center rounded-r-md border-l border-[var(--color-input)] text-[var(--color-muted-foreground)] hover:bg-[var(--color-muted)] hover:text-[var(--color-accent)]"
+                  >
+                    <CodeXml size={18} />
+                  </button>
+                </Hint>
+              </div>
             </div>
-            <Select value={algorithmInfo?.id ?? ""} onValueChange={handleAlgorithmChange}>
-              <SelectTrigger id="algorithm">
-                <SelectValue placeholder="Select algorithm" />
-              </SelectTrigger>
-              <SelectContent>
-                {algorithms.map((alg) => (
-                  <SelectItem key={alg.id} value={alg.id}>
-                    {alg.name}
-                    {alg.id.startsWith("local_") ? " · Local" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {algorithmInfo && (
-              <p className="min-h-8 text-xs text-[var(--color-muted-foreground)]">{algorithmInfo.description}</p>
-            )}
-          </div>
+          )}
 
           {algorithmInfo && (
             <AlgorithmFields key={algorithmInfo.id} algorithm={algorithmInfo} embeddedTrajectory={embeddedTrajectory} />
           )}
+          <div className="space-y-1.5">
+            <Label htmlFor="name">Output name</Label>
+            <Input id="name" {...register("name")} placeholder="Defaults to the file name" />
+          </div>
         </fieldset>
+        <div className="sticky bottom-0 z-10 -mx-4 space-y-3 border-t bg-[var(--color-sidebar)] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          {startup && (
+            <div className="space-y-1 text-xs text-[var(--color-muted-foreground)]">
+              <div role="status">{startup.stage}</div>
+              <progress
+                aria-label="Loading reconstruction tools"
+                className="block h-1.5 w-full accent-brand"
+                value={startup.completed}
+                max={startup.total}
+              />
+            </div>
+          )}
+          {running ? (
+            <Button key="cancel" type="button" variant="outline" onClick={onCancel} className="w-full">
+              <Loader2 className="h-4 w-4 animate-spin mr-2" />
+              Cancel
+            </Button>
+          ) : (
+            <Button key="run" type="submit" disabled={!ready || !algorithmInfo} className="w-full">
+              Run reconstruction
+            </Button>
+          )}
+        </div>
       </form>
     </div>
   );

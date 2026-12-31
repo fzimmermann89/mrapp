@@ -7,15 +7,17 @@ page.context().on("request", (request) => requests.push(request.url()));
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
   await page.goto("https://localhost/mrapp/");
-  await page.getByLabel("Runtime startup").waitFor();
+  await page.getByLabel("Loading reconstruction tools").waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 1);
   await page.getByText(/Load demo data/).click();
   await button("Run reconstruction").click();
   await button("Cancel").click();
   await button("Run reconstruction").waitFor({ timeout: 5000 });
   await page.getByLabel("Output name").fill("Test reconstruction");
-  await page.getByLabel("Runtime startup").waitFor();
+  await page.getByLabel("Loading reconstruction tools").waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 1);
   assert(!requests.some((url) => /Editor-|libraries.json|modl-fastmri|matplotlib-/.test(url)));
-  await button("Edit Python").click();
+  await button("Edit Direct code").click();
   await page.getByText(/Pyright · 0 problems/).waitFor({ timeout: 30000 });
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText("\nvalue: int = 'bad'\n");
@@ -29,10 +31,11 @@ try {
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText('\nname = "Edited method"\n');
   await button("Save locally").click();
-  await page.getByText("Edited method", { exact: true }).first().waitFor();
+  await page.locator("#algorithm").filter({ hasText: "Edited method · Edited" }).waitFor();
   assert(await page.evaluate(() => localStorage.getItem("mrapp:method:direct")?.includes("Edited method")));
   assert.equal(await page.getByLabel("Output name").inputValue(), "Test reconstruction");
-  await button("New method").click();
+  await page.locator("#algorithm").click();
+  await page.getByRole("option", { name: /New from Edited method/ }).click();
   await button("Save locally").click();
   await page.locator("#algorithm").filter({ hasText: "My method 1" }).waitFor({ timeout: 15000 });
   assert.equal(
@@ -46,11 +49,18 @@ try {
   await button("K-space").click();
   await page.getByLabel("Raw K-space").waitFor();
   assert.equal(await page.getByLabel("K-space layout").count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("Open settings").click();
+  await button("View result").click();
+  await page.getByLabel("YX image").first().waitFor({ timeout: 5000 });
   await page.reload();
-  await page.getByText("Edited method", { exact: true }).first().waitFor({ timeout: 10000 });
+  await page.getByLabel("Loading reconstruction tools").waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 1);
+  assert.equal(await page.locator("main").isVisible(), false);
+  await page.locator("#algorithm").filter({ hasText: "Edited method · Edited" }).waitFor({ timeout: 10000 });
   await page.locator("#algorithm").click();
-  await page.getByRole("option", { name: /My method 1/ }).click();
-  await button("Edit Python").click();
+  await page.getByRole("option", { name: /^My method 1/ }).click();
+  await button("Edit My method 1 code").click();
   page.once("dialog", (dialog) => dialog.accept());
   await button("Delete method").click();
   assert.equal(

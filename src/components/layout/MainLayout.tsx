@@ -1,10 +1,13 @@
-import { type ReactNode, useEffect, useState } from "react";
-import { Sun, Moon, Monitor, Menu, X } from "lucide-react";
-import { PortalContainer } from "@/components/ui/select";
+import { Activity, type ReactNode, useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
+import { Sun, Moon, Monitor, ArrowRight } from "lucide-react";
 
 interface MainLayoutProps {
   /** The reconstruction form. On small screens it is a drawer. */
   sidebar: ReactNode;
+  viewer?: string;
+  showViewer: boolean;
+  onView: () => void;
   children: ReactNode;
 }
 
@@ -47,51 +50,44 @@ function ThemeToggle({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) =
 
 const compact = window.matchMedia("(max-width: 900px)");
 
-export function JobsButton() {
-  return (
-    <button type="button" popoverTarget="jobs" aria-label="Open settings" className="jobs-toggle">
-      <Menu size={19} />
-    </button>
-  );
-}
-
-export function MainLayout({ sidebar, children }: MainLayoutProps) {
+export function MainLayout({ sidebar, children, viewer, showViewer, onView }: MainLayoutProps) {
   const { theme, setTheme } = useTheme();
-  const [drawer, setDrawer] = useState(compact.matches);
-  const [aside, setAside] = useState<HTMLElement | null>(null);
-
+  const [mobile, setMobile] = useState(compact.matches);
   useEffect(() => {
-    const update = () => setDrawer(compact.matches);
+    const update = () => setMobile(compact.matches);
     compact.addEventListener("change", update);
     return () => compact.removeEventListener("change", update);
   }, []);
 
+  const viewing = !!viewer && showViewer;
   return (
     <div className="flex h-dvh overflow-hidden bg-[var(--color-background)]">
       <aside
-        ref={setAside}
-        id="jobs"
-        popover={drawer ? "manual" : undefined}
         aria-label="Reconstruction settings"
-        className="w-[27rem] sidebar-responsive shrink-0 border-r bg-[var(--color-sidebar)] text-[var(--color-foreground)] flex-col"
+        className={cn(
+          "flex w-full shrink-0 flex-col bg-[var(--color-sidebar)] text-[var(--color-foreground)]",
+          viewing && (mobile ? "hidden" : "w-80 min-[1281px]:w-[27rem] border-r"),
+        )}
       >
-        <header className="flex h-11 shrink-0 items-center gap-1 px-2.5 border-b">
+        <header className="flex h-12 shrink-0 items-center gap-2 px-3 border-b">
           <img src="./logo.svg" className="size-5" alt="" />
           <h1 className="text-sm font-semibold mr-auto">MRapp</h1>
-          <ThemeToggle theme={theme} setTheme={setTheme} />
-          {drawer && (
-            <button type="button" popoverTarget="jobs" popoverTargetAction="hide" aria-label="Close settings" className="jobs-toggle">
-              <X size={18} />
+          {!viewing && viewer && (
+            <button
+              type="button"
+              onClick={onView}
+              className="flex h-11 items-center gap-1 px-2 text-sm font-medium text-[var(--color-accent)]"
+            >
+              {viewer} <ArrowRight size={16} />
             </button>
           )}
+          <ThemeToggle theme={theme} setTheme={setTheme} />
         </header>
-        <div className="flex-1 overflow-y-auto">
-          <PortalContainer value={drawer ? aside : null}>{sidebar}</PortalContainer>
-        </div>
-        {/* Only a tap beside the drawer closes it, not one that ends a choice inside it. */}
-        {drawer && <button type="button" popoverTarget="jobs" popoverTargetAction="hide" aria-label="Close settings" tabIndex={-1} className="drawer-scrim" />}
+        <div className="flex-1 overflow-y-auto">{sidebar}</div>
       </aside>
-      <main className="flex-1 overflow-auto">{children}</main>
+      <Activity mode={viewing ? "visible" : "hidden"}>
+        <main className="flex-1 overflow-auto">{children}</main>
+      </Activity>
     </div>
   );
 }

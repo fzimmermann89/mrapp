@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useState, type ReactNode } from "react";
 import { Download, ChevronDown, Loader2, AlertCircle } from "lucide-react";
 import { call } from "@/api/client";
-import { JobsButton } from "@/components/layout/MainLayout";
+import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -32,7 +32,7 @@ interface Props {
   engine?: string;
   /** The loaded measurement, the reason it could not be read, or nothing while it loads. */
   input?: (InputInfo & { id: string }) | { error: string };
-  hasFile: boolean;
+  onSettings: () => void;
   reconstruction: Reconstruction;
   progress?: Progress;
   raw: boolean;
@@ -94,7 +94,7 @@ export function ResultView({
   algorithms,
   engine,
   input,
-  hasFile,
+  onSettings,
   reconstruction,
   progress,
   raw,
@@ -124,7 +124,9 @@ export function ResultView({
   const renderHeader = (controls?: ReactNode) => (
     <header className="job-header shrink-0 min-h-11 px-3 py-1 border-b flex flex-wrap items-center gap-x-2 gap-y-1 bg-[var(--color-background)] text-xs text-[var(--color-muted-foreground)]">
       <div className="job-meta flex items-center min-w-0 gap-2">
-        <JobsButton />
+        <button type="button" aria-label="Open settings" className="settings-toggle" onClick={onSettings}>
+          <SlidersHorizontal size={19} />
+        </button>
         <h2 className="text-sm font-medium truncate min-w-0 text-[var(--color-foreground)]" title={name}>
           {name}
         </h2>
@@ -181,7 +183,7 @@ export function ResultView({
           className="job-device shrink-0"
           title="What the worker runs on. The device setting takes effect with the next reconstruction."
         >
-          {engine ?? "Starting Python…"}
+          {engine}
         </span>
         {exportError && (
           <span role="alert" className="max-w-48 truncate text-[var(--color-destructive)]" title={exportError}>
@@ -251,35 +253,11 @@ export function ResultView({
         </div>
       ) : (
         <div className="h-full flex flex-col items-center justify-center text-center text-[var(--color-muted-foreground)] p-6 gap-2">
-          {!engine && (
-            <progress
-              aria-label="Runtime startup"
-              className="h-2 w-64 max-w-full accent-brand"
-              value={progress?.completed}
-              max={progress?.total}
-            />
-          )}
-          {engine && hasFile && !measurement && <Loader2 className="h-6 w-6 animate-spin" />}
-          <p role="status" className="text-sm">
-            {measurement
-              ? `Loaded ${formats[measurement.format]} k-space ${measurement.shape.map((size, i) => `${size}${axes[i - measurement.shape.length + 4] ?? ""}`).join(" × ")}`
-              : !engine
-                ? (progress?.stage ?? "Starting Python…")
-                : hasFile
-                  ? "Reading the file"
-                  : "Choose a measurement file to reconstruct"}
-          </p>
-          {!engine && <p className="text-xs">You can set up the reconstruction while Python loads.</p>}
-          {!hasFile && (
-            <>
-              <p className="max-w-sm text-xs">
-                ISMRMRD (.h5, .mrd), Siemens Twix (.dat) or MR2 (.mr2). The measurement stays on this device: all of the
-                reconstruction runs in the browser.
-              </p>
-              <Button variant="outline" popoverTarget="jobs" className="min-[901px]:hidden">
-                Choose a file
-              </Button>
-            </>
+          {measurement && (
+            <p className="text-sm">
+              {formats[measurement.format]} ·{" "}
+              {measurement.shape.map((size, i) => `${size}${axes[i - measurement.shape.length + 4] ?? ""}`).join(" × ")}
+            </p>
           )}
         </div>
       )}
@@ -299,7 +277,7 @@ export function ResultView({
             />
           </Activity>
         )}
-        {!showImage && !showRaw && renderHeader()}
+        {input && !showImage && !showRaw && renderHeader()}
         {showRaw && <KSpaceViewer key={measurement.id} jobId={measurement.id} renderHeader={renderHeader} />}
         {!showImage && !showRaw && renderStatus()}
       </Suspense>
