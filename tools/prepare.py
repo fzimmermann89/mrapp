@@ -52,7 +52,7 @@ for name in ["networkx", "fsspec", "jinja2", "setuptools", "matplotlib"]:
     include(name)
 
 
-def download(pkg):
+def download(pkg, url=None):
     path = runtime / pkg["file_name"]
     if pkg["name"] == "scipy":
         path = Path("node_modules/.cache") / path.name
@@ -65,7 +65,7 @@ def download(pkg):
         )
 
     if not valid():
-        url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{path.name}"
+        url = url or f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{path.name}"
         subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", path, url], check=True)
         if not valid():
             raise ValueError(f"Unexpected checksum for {path.name}")
@@ -73,6 +73,25 @@ def download(pkg):
 
 with ThreadPoolExecutor(5) as pool:
     list(pool.map(download, packages.values()))
+
+
+# Pulseq trajectories are optional. Pyodide loads this wheel only for .seq inputs.
+pulseq = dict(
+    name="pypulseq",
+    file_name="pypulseq-1.5.0.post1-py3-none-any.whl",
+    sha256="235bd463530153db3fd00cd759315db87148c9c3cadb1dca1fc16347039fecdf",
+    version="1.5.0.post1",
+    depends=["matplotlib", "numpy", "scipy"],
+    imports=["pypulseq"],
+    install_dir="site",
+    package_type="package",
+)
+download(
+    pulseq,
+    "https://files.pythonhosted.org/packages/5c/12/554c847fbffd9841e70c23d1736a610aba8208d575036d71f904b7ed005d/"
+    + pulseq["file_name"],
+)
+lock["packages"]["pypulseq"] = pulseq
 
 
 # Keep the editor's source files and runtime code, omit upstream test datasets.

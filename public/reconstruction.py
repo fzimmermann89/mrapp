@@ -18,13 +18,52 @@ class ReconstructionParams:
     trajectory_calculator: str = setting(
         "cartesian",
         title="Trajectory",
-        labels={"cartesian": "Cartesian", "stored": "From file", "radial": "Radial 2D"},
+        labels={
+            "cartesian": "Cartesian",
+            "stored": "From file",
+            "radial": "Radial 2D",
+            "pulseq": "Pulseq (.seq)",
+        },
     )
     csm_algorithm: str = setting(
         "walsh",
         title="Coil combination",
         labels={"walsh": "Walsh", "none": "Separate coils"},
     )
+
+
+def read_measurement(path, trajectory, noise=None, pulseq=None):
+    from pathlib import Path
+
+    from mr2.data import KData, KNoise
+    from mr2.data.traj_calculators import (
+        KTrajectoryCartesian,
+        KTrajectoryIsmrmrd,
+        KTrajectoryPulseq,
+        KTrajectoryRadial2D,
+    )
+
+    if Path(path).suffix.lower() == ".mr2":
+        calculator = None
+    elif trajectory == "pulseq":
+        calculator = KTrajectoryPulseq(pulseq)
+    else:
+        calculator = {
+            "cartesian": KTrajectoryCartesian,
+            "stored": KTrajectoryIsmrmrd,
+            "radial": KTrajectoryRadial2D,
+        }[trajectory]()
+    kdata = KData.from_file(path, calculator)
+    if noise is not None:
+        # Pool noise acquisitions into one covariance estimate across batches.
+        samples = KNoise.from_file(noise).data.movedim(-4, 0).flatten(1)
+        coils = kdata.data.shape[-4]
+        if samples.shape[0] != coils:
+            raise ValueError(f"Noise measurement must have {coils} coils")
+        if samples.shape[1] < coils or not samples.isfinite().all():
+            raise ValueError("Noise has insufficient or non-finite samples")
+        kdata = kdata.prewhiten(samples)
+    return kdata
 
 
 def prepare(recon, kdata: "KData", params: ReconstructionParams):

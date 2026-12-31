@@ -1,18 +1,11 @@
-import { Activity, lazy, Suspense, useState, type ReactNode } from "react";
-import { Download, ChevronDown, Loader2, AlertCircle } from "lucide-react";
-import { call } from "@/api/client";
-import { SlidersHorizontal } from "lucide-react";
+import { Activity, lazy, Suspense, type ReactNode } from "react";
+import { Loader2, AlertCircle, SlidersHorizontal } from "lucide-react";
+import { ExportMenu } from "./ExportMenu";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { optionLabel } from "@/components/algorithms/registry";
 import type { AlgorithmInfo, Params } from "@/algorithms/schema";
-import type { InputInfo, Progress, ResultInfo } from "@/worker/protocol";
+import type { InputFiles, InputInfo, Progress, ResultInfo } from "@/worker/protocol";
 
 const VolumeViewer = lazy(() => import("@/components/viewer/VolumeViewer").then((m) => ({ default: m.VolumeViewer })));
 const KSpaceViewer = lazy(() => import("@/components/viewer/KSpaceViewer").then((m) => ({ default: m.KSpaceViewer })));
@@ -20,6 +13,7 @@ const KSpaceViewer = lazy(() => import("@/components/viewer/KSpaceViewer").then(
 /** The state of the reconstruction. The ids name the measurement and the result in the queries of the viewers. */
 export interface Reconstruction {
   name: string;
+  files?: InputFiles;
   params: Params;
   status: "idle" | "running" | "finished" | "failed";
   result?: ResultInfo & { id: string };
@@ -61,35 +55,6 @@ const formats = { ismrmrd: "ISMRMRD", twix: "Twix", mr2: "MR2" };
 /** What the last four axes of the k-space data count. */
 const axes = [" coils", " k2", " k1", " k0"];
 
-const dicomName = (index: number) => `IM${String(index + 1).padStart(5, "0")}.dcm`;
-
-/** Save the result as DICOM files in one uncompressed zip archive. */
-async function downloadDicom(name: string) {
-  const files = await call("dicom", { name });
-  const { zipSync } = await import("fflate");
-  const archive = zipSync(Object.fromEntries(files.map((file, index) => [dicomName(index), file])), { level: 0 });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([archive], { type: "application/zip" }));
-  link.download = `${name}_dicom.zip`;
-  link.click();
-  URL.revokeObjectURL(link.href);
-}
-
-type DirectoryPicker = (options: { mode: "readwrite" }) => Promise<FileSystemDirectoryHandle>;
-const pickDirectory = (window as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
-
-/** Save the result as DICOM files in a folder that the user chooses. */
-async function saveDicom(name: string) {
-  const folder = await pickDirectory!({ mode: "readwrite" });
-  const files = await call("dicom", { name });
-  for (const [index, file] of files.entries()) {
-    const writable = await (await folder.getFileHandle(dicomName(index), { create: true })).createWritable();
-    // the files arrive as copies with buffers of their own
-    await writable.write(file as Uint8Array<ArrayBuffer>);
-    await writable.close();
-  }
-}
-
 export function ResultView({
   algorithms,
   engine,
@@ -102,12 +67,6 @@ export function ResultView({
   onCancel,
 }: Props) {
   const { name, params, status, result, error } = reconstruction;
-  const [exportError, setExportError] = useState("");
-  const save = (write: (name: string) => Promise<void>) => {
-    setExportError("");
-    // the user may close the dialog that asks for the folder
-    write(name).catch((reason: Error) => setExportError(reason.name === "AbortError" ? "" : reason.message));
-  };
   const measurement = input && "id" in input ? input : undefined;
   const showRaw = raw && !!measurement;
   const showImage = !showRaw && !!result;
@@ -185,35 +144,8 @@ export function ResultView({
         >
           {engine}
         </span>
-        {exportError && (
-          <span role="alert" className="max-w-48 truncate text-[var(--color-destructive)]" title={exportError}>
-            Export failed: {exportError}
-          </span>
-        )}
-        {result && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs font-medium gap-1 text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
-              >
-                <Download aria-label="Export" className="w-3 h-3" />
-                <span className="tablet-up">Export</span>
-                <ChevronDown className="w-2.5 h-2.5 opacity-50" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[100px]">
-              <DropdownMenuItem className="text-xs" onSelect={() => save(downloadDicom)}>
-                DICOM (zip)
-              </DropdownMenuItem>
-              {pickDirectory && (
-                <DropdownMenuItem className="text-xs" onSelect={() => save(saveDicom)}>
-                  DICOM (folder)
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        {result && reconstruction.files && (
+          <ExportMenu key={result.id} name={name + "_reconstruction"} files={reconstruction.files} />
         )}
       </div>
     </header>

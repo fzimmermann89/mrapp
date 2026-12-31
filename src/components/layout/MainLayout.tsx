@@ -1,9 +1,9 @@
 import { Activity, type ReactNode, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { Sun, Moon, Monitor, ArrowRight } from "lucide-react";
+import { Sun, Moon, Monitor, ArrowRight, Github } from "lucide-react";
 
 interface MainLayoutProps {
-  /** The reconstruction form. On small screens it is a drawer. */
+  /** The reconstruction form. */
   sidebar: ReactNode;
   viewer?: string;
   showViewer: boolean;
@@ -81,6 +81,16 @@ export function MainLayout({ sidebar, children, viewer, showViewer, onView }: Ma
               {viewer} <ArrowRight size={16} />
             </button>
           )}
+          <a
+            href="https://github.com/fzimmermann89/mrapp"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="theme-toggle"
+            aria-label="MRapp on GitHub"
+            title="MRapp on GitHub"
+          >
+            <Github />
+          </a>
           <ThemeToggle theme={theme} setTheme={setTheme} />
         </header>
         <div className="flex-1 overflow-y-auto">{sidebar}</div>

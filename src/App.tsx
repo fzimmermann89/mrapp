@@ -5,7 +5,7 @@ import { call, listen, start } from "@/api/client";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { ReconstructionForm, type FormValues } from "@/components/reconstruction/ReconstructionForm";
 import { ResultView, type Reconstruction } from "@/components/reconstruction/ResultView";
-import type { Backend, InputInfo, Progress, Requests } from "@/worker/protocol";
+import type { Backend, InputFiles, InputInfo, Progress, Requests } from "@/worker/protocol";
 
 const Editor = lazy(() => import("./editor/Editor"));
 
@@ -31,10 +31,12 @@ export function App() {
         algorithms.map((item) => item.name),
       ),
     );
-  const form = useForm<FormValues>({ defaultValues: { name: "", params: algorithms[0].default_params } });
+  const form = useForm<FormValues>({ defaultValues: { params: algorithms[0].default_params } });
   const device = useWatch({ control: form.control, name: "params.device" }) as Backend;
   const trajectory = useWatch({ control: form.control, name: "params.trajectory_calculator" }) as string;
-  const [selected, setSelected] = useState<{ file: File; id: number }>();
+  const [selected, setSelected] = useState<InputFiles & { id: number }>();
+  const needsSequence = trajectory === "pulseq" && !selected?.file.name.toLowerCase().endsWith(".mr2");
+  const missingSequence = needsSequence && !selected?.pulseq;
   // the worker and its number: a canceled reconstruction ends with it, and a run on another device starts with a new one
   const [worker, setWorker] = useState({ backend: preferred, count: 0 });
   const [started, setStarted] = useState<Keyed<{ label: string } | { error: string }>>();
@@ -85,23 +87,31 @@ export function App() {
 
   const engineReady = !!engine && "label" in engine;
   useEffect(() => {
-    if (!engineReady || !selected) return;
+    if (!engineReady || !selected || missingSequence) return;
     let current = true;
-    call("load", { file: selected.file, trajectory }).then(
+    call("load", {
+      file: selected.file,
+      trajectory,
+      noise: selected.noise,
+      pulseq: needsSequence ? selected.pulseq : undefined,
+    }).then(
       (info) => current && setLoaded({ ...info, key: inputKey, id: `input-${++count}` }),
       (error: Error) => current && setLoaded({ key: inputKey, error: error.message }),
     );
     return () => {
       current = false;
     };
-  }, [engineReady, selected, trajectory, inputKey]);
+  }, [engineReady, selected, trajectory, inputKey, missingSequence, needsSequence]);
 
-  const run = form.handleSubmit(async ({ name, params }) => {
+  const run = form.handleSubmit(async ({ params }) => {
     setShowViewer(true);
     setRaw(false);
     setQueued(undefined);
     setProgress(undefined);
-    const state = { key: inputKey, name: name || selected!.file.name, params };
+    if (!selected || missingSequence) return;
+    const { file, noise, pulseq } = selected;
+    const name = file.name.replace(/\.[^.]+$/, "") || "result";
+    const state = { key: inputKey, name, params, files: { file, noise, pulseq: needsSequence ? pulseq : undefined } };
     setReconstructed({ ...state, status: "running" });
     try {
       const result = await call("run", { params, source: sourceFor(params.algorithm) });
@@ -156,22 +166,27 @@ export function App() {
             startup={
               !engine
                 ? (progress ?? { stage: "Starting Python" })
-                : selected && !input
+                : selected && !input && !missingSequence
                   ? { stage: "Reading measurement" }
                   : undefined
             }
             file={selected?.file ?? null}
+            noise={selected?.noise}
+            pulseq={selected?.pulseq}
+            onAuxiliary={(kind, file) => {
+              if (selected) setSelected({ ...selected, [kind]: file, id: ++count });
+            }}
             loadError={input && "error" in input ? input.error : undefined}
             onFile={(file) => {
               setShowViewer(false);
               setRaw(false);
               setSelected({ file, id: ++count });
             }}
-            ready={!!selected && (stale || !input || "id" in input)}
+            ready={!!selected && !missingSequence && (stale || !input || "id" in input)}
             running={running || waiting}
             onCancel={cancel}
             onSubmit={() => {
-              if (!selected || waiting || running) return;
+              if (!selected || missingSequence || waiting || running) return;
               if (!stale && !input) return setQueued(worker.count);
               if (!stale) return void run();
               restart(device);

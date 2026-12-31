@@ -11,6 +11,12 @@ export interface Display {
   coil?: number;
 }
 
+export interface InputFiles {
+  file: File;
+  noise?: File;
+  pulseq?: File;
+}
+
 export interface InputInfo {
   format: "mr2" | "ismrmrd" | "twix";
   /** Shape of the k-space data, `(*other, coils, k2, k1, k0)`. */
@@ -81,7 +87,9 @@ export interface Progress {
 export interface Requests {
   init: [{ backend: Backend }, { backend: Backend }];
   describe: [{ key: string; source: string }, AlgorithmInfo];
-  load: [{ file: File; trajectory: string }, InputInfo];
+  load: [InputFiles & { trajectory: string }, InputInfo];
+  export_image: [{ format: "h5" | "npy" | "nii" }, Uint8Array];
+  script: [{ filenames: { path: string; noise?: string; pulseq?: string } }, Uint8Array];
   run: [{ params: Params; source: string }, ResultInfo];
   slice: [{ orientation: Orientation; index: number; batch: number[]; display: Display }, Slice];
   stats: [{ batch: number[]; display: Display }, WindowStats];

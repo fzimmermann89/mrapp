@@ -1,5 +1,7 @@
 /** Exercise the production bundle under a GitHub Pages project path. */
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
 import { browser, pageFor } from "./browser.mjs";
 const page = await pageFor("dist");
 const requests = [];
@@ -13,7 +15,11 @@ try {
   await button("Run reconstruction").click();
   await button("Cancel").click();
   await button("Run reconstruction").waitFor({ timeout: 5000 });
-  await page.getByLabel("Output name").fill("Test reconstruction");
+  assert.equal(await page.getByLabel("Output name").count(), 0);
+  assert.equal(
+    await page.getByRole("link", { name: "MRapp on GitHub" }).getAttribute("href"),
+    "https://github.com/fzimmermann89/mrapp",
+  );
   await page.getByLabel("Loading reconstruction tools").waitFor();
   assert.equal(await page.getByRole("progressbar").count(), 1);
   assert(!requests.some((url) => /Editor-|libraries.json|modl-fastmri|matplotlib-/.test(url)));
@@ -33,7 +39,6 @@ try {
   await button("Save locally").click();
   await page.locator("#algorithm").filter({ hasText: "Edited method · Edited" }).waitFor();
   assert(await page.evaluate(() => localStorage.getItem("mrapp:method:direct")?.includes("Edited method")));
-  assert.equal(await page.getByLabel("Output name").inputValue(), "Test reconstruction");
   await page.locator("#algorithm").click();
   await page.getByRole("option", { name: /New from Edited method/ }).click();
   await button("Save locally").click();
@@ -46,6 +51,24 @@ try {
   await page.locator("[data-status=finished]").waitFor();
   assert(!requests.some((url) => /modl-fastmri|matplotlib-/.test(url)));
   await page.getByLabel("YX image").first().waitFor();
+  async function download(label, filename) {
+    await button("Export").click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 30000 }),
+      page.getByRole("menuitem", { name: label, exact: true }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), filename);
+    return readFile(await download.path());
+  }
+  assert.equal((await download("HDF5", "brain_reconstruction.h5")).toString("ascii", 1, 4), "HDF");
+  assert.equal((await download("NumPy", "brain_reconstruction.npy")).toString("ascii", 1, 6), "NUMPY");
+  assert.equal((await download("NIfTI", "brain_reconstruction.nii")).toString("ascii", 4, 7), "n+2");
+  const dicom = unzipSync(await download("DICOM (zip)", "brain_reconstruction.dicom.zip"));
+  assert.equal(Buffer.from(Object.values(dicom)[0]).toString("ascii", 128, 132), "DICM");
+  const script = (await download("Python script", "reconstruct.py")).toString();
+  assert.match(script, /My method 1/);
+  assert.match(script, /brain\.h5/);
+  assert.deepEqual(await download("Input file", "brain.h5"), await readFile("public/demo/brain.h5"));
   await button("K-space").click();
   await page.getByLabel("Raw K-space").waitFor();
   assert.equal(await page.getByLabel("K-space layout").count(), 0);

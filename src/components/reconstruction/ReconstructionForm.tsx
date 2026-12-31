@@ -13,7 +13,6 @@ import type { AlgorithmInfo, Params } from "@/algorithms/schema";
 import { demo, downloadZenodoFile } from "./zenodo";
 
 export interface FormValues {
-  name: string;
   params: Params;
 }
 
@@ -24,6 +23,9 @@ interface Props {
   onNew: (id: string) => void;
   onEdit: (id: string) => void;
   file: File | null;
+  noise?: File;
+  pulseq?: File;
+  onAuxiliary: (kind: "noise" | "pulseq", file?: File) => void;
   onFile: (file: File) => void;
   /** Whether a reconstruction can start: nothing is running and the measurement is loaded, or will be for another device. */
   ready: boolean;
@@ -39,6 +41,9 @@ export function ReconstructionForm({
   startup,
   loadError,
   file,
+  noise,
+  pulseq,
+  onAuxiliary,
   onFile,
   ready,
   running,
@@ -50,17 +55,14 @@ export function ReconstructionForm({
   const [downloadError, setDownloadError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const embeddedTrajectory = file?.name.toLowerCase().endsWith(".mr2") ?? false;
-  const { register, setValue, getValues, control } = useFormContext<FormValues>();
+  const { setValue, getValues, control } = useFormContext<FormValues>();
   const selectedParams = useWatch({ control, name: "params" });
   const algorithmInfo = algorithms.find((item) => item.id === selectedParams.algorithm);
 
-  /** Take a measurement: a download that still runs ends, and the name follows the file. */
   function handleFileChange(selectedFile: File) {
     download?.abort();
     setDownloadError("");
     onFile(selectedFile);
-
-    setValue("name", selectedFile.name.replace(/\.[^/.]+$/, ""));
   }
 
   // a measurement can be dropped anywhere on the page
@@ -229,10 +231,25 @@ export function ReconstructionForm({
           {algorithmInfo && (
             <AlgorithmFields key={algorithmInfo.id} algorithm={algorithmInfo} embeddedTrajectory={embeddedTrajectory} />
           )}
-          <div className="space-y-1.5">
-            <Label htmlFor="name">Output name</Label>
-            <Input id="name" {...register("name")} placeholder="Defaults to the file name" />
-          </div>
+          {file && !embeddedTrajectory && selectedParams.trajectory_calculator === "pulseq" && (
+            <AuxiliaryFile
+              label="Pulseq file"
+              accept=".seq"
+              file={pulseq}
+              onChange={(value) => onAuxiliary("pulseq", value)}
+            />
+          )}
+          {file && (
+            <details className="text-sm" open={noise ? true : undefined}>
+              <summary className="cursor-pointer">Noise prewhitening</summary>
+              <AuxiliaryFile
+                label="Noise file"
+                accept=".h5,.mr2,.ismrmrd"
+                file={noise}
+                onChange={(value) => onAuxiliary("noise", value)}
+              />
+            </details>
+          )}
         </fieldset>
         <div className="sticky bottom-0 z-10 -mx-4 space-y-3 border-t bg-[var(--color-sidebar)] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           {startup && (
@@ -258,6 +275,35 @@ export function ReconstructionForm({
           )}
         </div>
       </form>
+    </div>
+  );
+}
+
+function AuxiliaryFile({
+  label,
+  accept,
+  file,
+  onChange,
+}: {
+  label: string;
+  accept: string;
+  file?: File;
+  onChange: (file?: File) => void;
+}) {
+  const id = "file-" + label.split(" ")[0].toLowerCase();
+  return (
+    <div className="mt-2 space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      {file ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-sm">{file.name}</span>
+          <Button type="button" size="sm" variant="outline" onClick={() => onChange()}>
+            Remove
+          </Button>
+        </div>
+      ) : (
+        <Input id={id} type="file" accept={accept} onChange={(event) => onChange(event.target.files?.[0])} />
+      )}
     </div>
   );
 }

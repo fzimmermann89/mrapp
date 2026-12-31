@@ -23,25 +23,38 @@ async function handle(type, args) {
     const backend = args.backend;
     const report = (stage, completed) => postMessage({ progress: { stage, completed, total: 5 } });
     report("Loading Python and packages", 0);
-    const [runtime, reconstruction, session] = await Promise.all([
+    const [runtime, reconstruction, exports, session] = await Promise.all([
       loadTorch(backend === "gpu", report),
       text("reconstruction.py"),
+      text("exports.py"),
       text("session.py"),
     ]);
     py = runtime;
     report("Importing MR2", 4);
     py.FS.writeFile("reconstruction.py", reconstruction);
+    py.FS.writeFile("exports.py", exports);
     await py.runPythonAsync(session);
     return { backend };
   }
   if (type === "load") {
     const suffix = args.file.name.toLowerCase().match(/\.(mr2|mrd|ismrmrd|dat|h5)$/)?.[0] ?? ".h5";
     const path = "scan" + suffix;
-    py.FS.writeFile(path, new Uint8Array(await args.file.arrayBuffer()));
+    const paths = { path };
+    if (args.pulseq) {
+      await py.loadPackage("pypulseq");
+      paths.pulseq = "trajectory.seq";
+    }
+    if (args.noise) paths.noise = "noise.h5";
     try {
-      return await request(type, { path, trajectory: args.trajectory });
+      for (const [key, name] of Object.entries(paths)) {
+        const file = key === "path" ? args.file : args[key];
+        py.FS.writeFile(name, new Uint8Array(await file.arrayBuffer()));
+      }
+      return await request(type, { ...paths, trajectory: args.trajectory });
     } finally {
-      py.FS.unlink(path);
+      for (const name of Object.values(paths)) {
+        if (py.FS.analyzePath(name).exists) py.FS.unlink(name);
+      }
     }
   }
   if (type === "run" || type === "describe") {

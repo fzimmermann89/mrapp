@@ -7,36 +7,29 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from mr2.data import IData, KData
-from mr2.data.traj_calculators import (
-    KTrajectoryCartesian,
-    KTrajectoryIsmrmrd,
-    KTrajectoryRadial2D,
-)
-from reconstruction import describe, method
-from tqdm import tqdm
+from exports import export_image, script
+from mr2.data import IData
 from pyodide.http import pyfetch
+from reconstruction import describe, method, read_measurement
+from tqdm import tqdm
 
 tqdm.monitor_interval = 0
 
 
-def load(path, trajectory):
+def load(path, trajectory, noise=None, pulseq=None):
     global raw, image
     image = raw = None
     kind = {".mr2": "mr2", ".dat": "twix"}.get(Path(path).suffix, "ismrmrd")
-    calculator = {
-        "cartesian": KTrajectoryCartesian,
-        "stored": KTrajectoryIsmrmrd,
-        "radial": KTrajectoryRadial2D,
-    }
-    traj = None if kind == "mr2" else calculator[trajectory]()
-    raw = KData.from_file(path, traj)
+    raw = read_measurement(path, trajectory, noise, pulseq)
     return dict(format=kind, shape=list(raw.data.shape))
 
 
 async def run(params, source):
+    global recipe
     module = method(params.pop("algorithm"), source)
-    for asset in getattr(module, "assets", ()):
+    assets = tuple(getattr(module, "assets", ()))
+    recipe = (source, params.copy(), assets)
+    for asset in assets:
         path = Path(asset)
         if path.name != asset:
             raise ValueError("Method assets must be local filenames")
@@ -198,6 +191,8 @@ async def request(action, payload):
         kspace=kspace,
         trajectory=trajectory,
         dicom=dicom,
+        export_image=lambda format: export_image(image, format),
+        script=lambda filenames: script(recipe[0], recipe[1], filenames, recipe[2]),
         describe=describe,
     )
     return actions[action](**args)
