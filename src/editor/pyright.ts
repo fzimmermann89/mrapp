@@ -57,6 +57,14 @@ export function connect(model: monaco.editor.ITextModel, status: (message: strin
   );
   rpc.listen();
   worker.onerror = () => status("Pyright unavailable");
+  // Closing the editor rejects any hover or completion request still in flight.
+  async function requestAt<T>(method: string, p: monaco.Position) {
+    try {
+      return await rpc.sendRequest<T | null>(method, { textDocument, position: position(p) });
+    } catch (error) {
+      if (!disposed) throw error;
+    }
+  }
   async function start() {
     const files = await loadLibraries();
     if (disposed) return;
@@ -87,10 +95,7 @@ export function connect(model: monaco.editor.ITextModel, status: (message: strin
         triggerCharacters: ["."],
         async provideCompletionItems(doc, p) {
           if (doc !== model) return;
-          const reply = await rpc.sendRequest<CompletionList | CompletionItem[] | null>("textDocument/completion", {
-            textDocument,
-            position: position(p),
-          });
+          const reply = await requestAt<CompletionList | CompletionItem[]>("textDocument/completion", p);
           if (disposed || !reply) return;
           const word = doc.getWordUntilPosition(p);
           const range = new monaco.Range(p.lineNumber, word.startColumn, p.lineNumber, p.column);
@@ -109,10 +114,7 @@ export function connect(model: monaco.editor.ITextModel, status: (message: strin
       monaco.languages.registerHoverProvider("python", {
         async provideHover(doc, p) {
           if (doc !== model) return;
-          const reply = await rpc.sendRequest<Hover | null>("textDocument/hover", {
-            textDocument,
-            position: position(p),
-          });
+          const reply = await requestAt<Hover>("textDocument/hover", p);
           if (!reply || disposed) return;
           const parts = Array.isArray(reply.contents) ? reply.contents : [reply.contents];
           return { contents: parts.map((item) => ({ value: typeof item === "string" ? item : item.value })) };

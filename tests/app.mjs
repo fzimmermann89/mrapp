@@ -92,7 +92,10 @@ try {
     await page.getByLabel("YX image").first().waitFor();
   }
   assert.equal(workers.length, workerCount);
-  assert.deepEqual(requests.slice(before).filter((url) => url.includes("/torch/")), []);
+  assert.deepEqual(
+    requests.slice(before).filter((url) => url.includes("/torch/")),
+    [],
+  );
   await button("K-space").click();
   await page.getByLabel("Raw K-space").waitFor();
   assert.equal(await page.getByLabel("K-space layout").count(), 0);
@@ -108,8 +111,22 @@ try {
   await page.locator("#algorithm").click();
   await page.getByRole("option", { name: /^My method 1/ }).click();
   await button("Edit My method 1 code").click();
+  const editor = page.getByRole("dialog", { name: "Edit reconstruction" });
+  await button("Editor options").waitFor();
+  await page.setViewportSize({ width: 390, height: 440 });
+  await page.waitForFunction(() => document.querySelector("dialog").offsetHeight === 440);
+  assert((await editor.locator("header").boundingBox()).height <= 48);
+  assert((await editor.locator(".monaco-editor").first().boundingBox()).width >= 388);
+  await editor.locator(".monaco-editor .view-lines").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("\n# rotation_test");
+  await page.setViewportSize({ width: 900, height: 600 });
+  await button("Delete method").waitFor();
+  await page.setViewportSize({ width: 390, height: 440 });
+  await editor.locator(".view-lines").getByText("# rotation_test", { exact: true }).waitFor({ timeout: 5000 });
+  await button("Editor options").click();
   page.once("dialog", (dialog) => dialog.accept());
-  await button("Delete method").click();
+  await page.getByRole("menuitem", { name: "Delete method" }).click();
   assert.equal(
     await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("mrapp:method:local_")).length),
     0,
