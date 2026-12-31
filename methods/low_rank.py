@@ -1,12 +1,9 @@
 """Penalize the nuclear norm across a series of images. Requires a non-singleton batch axis."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, setting, solve
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "Low rank"
 
@@ -18,7 +15,7 @@ class Params(ReconstructionParams):
     regularization: float = setting(0.1, minimum=0)
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from mr2.algorithms.reconstruction import LowRankReconstruction
 
     if (

@@ -1,12 +1,9 @@
 """Fit a sum of Gaussian functions to the measured k-space data on the Wasm CPU. This may take a minute."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, setting, solve
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "Gaussian splat"
 
@@ -19,7 +16,7 @@ class Params(ReconstructionParams):
     learning_rate: float = setting(0.03, minimum=1e-8)
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from mr2.algorithms.reconstruction import GaussianSplatReconstruction
 
     recon = GaussianSplatReconstruction(

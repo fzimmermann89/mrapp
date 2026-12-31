@@ -1,12 +1,9 @@
 """Interpolate missing Cartesian samples from the central calibration region."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, setting, solve
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "GRAPPA"
 
@@ -17,7 +14,7 @@ class Params(ReconstructionParams):
     regularization: float = setting(0.01, minimum=0)
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from mr2.algorithms.reconstruction import GrappaReconstruction
 
     width = 2 * params.kernel_radius + 1

@@ -1,5 +1,7 @@
 """Stage pinned Pyodide packages and the offline Pyright filesystem for Vite."""
 
+import __future__
+import ast
 import hashlib
 import json
 import shutil
@@ -7,6 +9,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 from zipfile import ZIP_DEFLATED, ZipFile
 
 assets = Path("public")
@@ -162,13 +165,25 @@ with ZipFile(runtime / json.loads((runtime / "torch.json").read_text())) as arch
 files["/workspace/reconstruction.py"] = (assets / "reconstruction.py").read_text()
 (assets / "libraries.json").write_text(json.dumps(files))
 
-# Read the same dataclasses as the worker so the UI can start before PyTorch.
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(assets.resolve()))
-from reconstruction import describe
+# The build host only needs the settings dataclasses. Defer annotations and
+# omit MR2 imports here so building the UI does not require native PyTorch.
+def catalog_module(path):
+    tree = ast.parse(path.read_text(), filename=str(path))
+    tree.body = [
+        node
+        for node in tree.body
+        if not (isinstance(node, ast.ImportFrom) and node.module == "mr2.data")
+    ]
+    module = ModuleType(path.stem)
+    sys.modules[path.stem] = module
+    code = compile(tree, str(path), "exec", flags=__future__.annotations.compiler_flag)
+    exec(code, vars(module))
+    return module
 
+
+reconstruction = catalog_module(assets / "reconstruction.py")
 catalog = [
-    describe(path.stem, path.read_text())
+    reconstruction.describe_module(reconstruction.validate(catalog_module(path)))
     for path in sorted(Path("methods").glob("*.py"))
 ]
 Path("src/algorithms/catalog.json").write_text(json.dumps(catalog))

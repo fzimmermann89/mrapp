@@ -33,7 +33,8 @@ Requires PyTorch and MRtwo (MR2 revision f33a75c7) with the selected method's de
 """
 from dataclasses import dataclass, field
 from pathlib import Path
-import torch'''
+import torch
+from mr2.data import IData, KData'''
     ]
     helpers = [
         reconstruction.setting,

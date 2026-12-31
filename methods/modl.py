@@ -2,12 +2,9 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, initial_image, setting
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "MoDL"
 assets = ("modl-fastmri.f32",)
@@ -18,10 +15,9 @@ class Params(ReconstructionParams):
     cg_iterations: int = setting(4, minimum=1, title="CG iterations per step")
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from modl import MoDL
     from mr2.algorithms.optimizers import cg
-    from mr2.data import IData
 
     op, image, _ = initial_image(kdata, params)
     model = MoDL.from_bytes(Path("modl-fastmri.f32").read_bytes()).to(image.device)

@@ -2,12 +2,9 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, setting, solve
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "PnP-ADMM"
 assets = ("modl-fastmri.f32",)
@@ -20,7 +17,7 @@ class Params(ReconstructionParams):
     cg_iterations: int = setting(4, minimum=1, title="CG iterations")
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from modl import MoDL
     from mr2.algorithms.reconstruction import PlugAndPlayReconstruction
 

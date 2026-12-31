@@ -2,10 +2,8 @@
 
 from dataclasses import dataclass, field, fields
 from types import ModuleType
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
+from mr2.data import IData, KData
 
 
 def setting(default, **options):
@@ -35,7 +33,7 @@ class ReconstructionParams:
 def read_measurement(path, trajectory, noise=None, pulseq=None):
     from pathlib import Path
 
-    from mr2.data import KData, KNoise
+    from mr2.data import KNoise
     from mr2.data.traj_calculators import (
         KTrajectoryCartesian,
         KTrajectoryIsmrmrd,
@@ -66,7 +64,7 @@ def read_measurement(path, trajectory, noise=None, pulseq=None):
     return kdata
 
 
-def prepare(recon, kdata: "KData", params: ReconstructionParams):
+def prepare(recon, kdata: KData, params: ReconstructionParams):
     device = "cuda" if params.device == "gpu" else "cpu"
     recon = recon.to(device)
     kdata.data = kdata.data.to(device)
@@ -75,13 +73,17 @@ def prepare(recon, kdata: "KData", params: ReconstructionParams):
     return recon
 
 
-def solve(recon, kdata: "KData", params: ReconstructionParams) -> "IData":
+def solve(recon, kdata: KData, params: ReconstructionParams) -> IData:
     return prepare(recon, kdata, params)(kdata)
 
 
 def method(key, source):
     module = ModuleType(key)
     exec(compile(source, f"{key}.py", "exec"), module.__dict__)
+    return validate(module)
+
+
+def validate(module):
     params = getattr(module, "Params", None)
     if (
         not callable(getattr(module, "run", None))
@@ -95,7 +97,11 @@ def method(key, source):
 
 
 def describe(key, source):
-    module = method(key, source)
+    return describe_module(method(key, source))
+
+
+def describe_module(module):
+    key = module.__name__
     if not isinstance(getattr(module, "name", None), str) or not module.name.strip():
         raise ValueError("Give the method a name.")
     params = module.Params()

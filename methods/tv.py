@@ -1,12 +1,9 @@
 """Reduce noise while preserving edges using in-plane total variation."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, setting, solve
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "Total variation"
 
@@ -18,7 +15,7 @@ class Params(ReconstructionParams):
     regularization: float = setting(0.01, minimum=0, title="Regularization (λ)")
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from mr2.algorithms.reconstruction import TotalVariationRegularizedReconstruction
 
     recon = TotalVariationRegularizedReconstruction(

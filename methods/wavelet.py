@@ -1,12 +1,9 @@
 """Promotes sparse wavelet coefficients in each slice or 3D volume."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
+from mr2.data import IData, KData
 from reconstruction import ReconstructionParams, initial_image, setting
-
-if TYPE_CHECKING:
-    from mr2.data import IData, KData
 
 name = "Wavelet"
 
@@ -17,9 +14,8 @@ class Params(ReconstructionParams):
     regularization: float = setting(0.01, minimum=0)
 
 
-def run(kdata: "KData", params: Params) -> "IData":
+def run(kdata: KData, params: Params) -> IData:
     from mr2.algorithms.optimizers import pdhg
-    from mr2.data import IData
     from mr2.operators import (
         ProximableFunctionalSeparableSum,
         WaveletOp,
